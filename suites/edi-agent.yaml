@@ -1,0 +1,127 @@
+name: edi-agent
+description: >
+  EDI reconciliation agent (Adit12T/edi-reconciliation-agent-demo). Scored three ways: the shipped
+  sample data against its known report, generated environments with labelled mutations (exact
+  precision / recall per finding type), and metamorphic invariants that must always hold
+  (self-compare finds nothing, member order does not matter, swapping environments swaps
+  MISSING and EXTRA).
+
+target:
+  type: command
+  cwd: ${EDI_AGENT_DIR:-../../edi-reconciliation-agent-demo}
+  command: [java, -cp, build, io.github.adit12t.edirecon.EdiReconciler, --out, "{out}"]
+  report: report.md
+  timeout: 120
+
+setup:
+  - run: javac -d build $(find src/main/java -name '*.java')
+    cwd: ${EDI_AGENT_DIR:-../../edi-reconciliation-agent-demo}
+  - run: python3 edi/generate.py --out ../.aieval-work/edi --seed ${EDI_SEED:-7}
+
+defaults:
+  checks:
+    - exit_code: 0
+
+findings_pattern: &findings '^\| (MISSING|EXTRA|DUPLICATE|CHANGED|NO_FILES) \| (\S+) \|'
+
+cases:
+  # --- Shipped sample data: known answers from the repo's own sample report ------------------
+  - id: sample-medical
+    tags: [sample, regression]
+    input: {args: [--lob, medical]}
+    checks:
+      - contains: "**Differences found:** 6"
+      - findings:
+          pattern: *findings
+          expected: [DUPLICATE M1003, CHANGED M1002, MISSING M1004, CHANGED M1005, EXTRA M1099, NO_FILES (all)]
+      - contains: ["CHARLIE: enabled only in env-a", "ECHO: 'medical' is not configured in both environments"]
+      - file_exists: report.md
+
+  - id: sample-dental
+    tags: [sample]
+    input: {args: [--lob, dental]}
+    checks:
+      - contains: "**Differences found:** 0"   # the dental sample files are identical in both environments
+      - contains: ECHO
+
+  - id: unknown-line-of-business
+    tags: [robustness]
+    input: {args: [--lob, vision]}
+    checks:
+      - regex: '\*\*Differences found:\*\* 0|no client|not configured'
+
+  # --- Ground truth by construction ---------------------------------------------------------
+  - id: generated-mutations
+    tags: [ground-truth]
+    gate: hard
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/mutated/reference",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/mutated/candidate", --lob, medical]}
+    checks:
+      - findings:
+          pattern: *findings
+          expected_file: ../.aieval-work/edi/mutated/expected.json
+          min_precision: 1.0
+          min_recall: 1.0
+      - findings:
+          pattern: '^\| (CHANGED) \| (\S+) \| (DTP|HD):'
+          expected_file: ../.aieval-work/edi/mutated/expected_fields.json
+      - contains: "GENSKIP: enabled only in reference"
+      - not_contains: "| M9001 |"
+
+  - id: cause-hints-are-specific
+    tags: [ground-truth, causes]
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/mutated/reference",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/mutated/candidate", --lob, medical]}
+    checks:
+      # Each finding type must carry its own hint, and the report must say hints are to be confirmed.
+      - regex: 'DUPLICATE \|[^\n]*written twice'
+      - regex: 'DTP:[^\n]*Only dates differ'
+      - regex: 'MISSING \|[^\n]*filtered out or rejected'
+      - contains: "hints for a developer to confirm"
+
+  # --- Metamorphic invariants (hard gates) ---------------------------------------------------
+  - id: invariant-identical-environments
+    tags: [metamorphic]
+    gate: hard
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/identical/reference",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/identical/candidate", --lob, medical]}
+    checks:
+      - contains: "**Differences found:** 0"
+      - findings: {pattern: *findings, expected: []}
+
+  - id: invariant-member-order-ignored
+    tags: [metamorphic]
+    gate: hard
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/shuffled/reference",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/shuffled/candidate", --lob, medical]}
+    checks:
+      - contains: "**Differences found:** 0"
+
+  - id: invariant-self-compare-sample
+    tags: [metamorphic]
+    gate: hard
+    input: {args: [--reference, "sample-data/env-a", --candidate, "sample-data/env-a", --lob, medical]}
+    checks:
+      - contains: "**Differences found:** 0"
+
+  - id: invariant-swap-mirrors-missing-and-extra
+    tags: [metamorphic]
+    gate: hard
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/mutated/candidate",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/mutated/reference", --lob, medical]}
+    checks:
+      - same_as:
+          case: generated-mutations
+          pattern: '^\| (MISSING|EXTRA) \| (\S+) \|'
+          map: {MISSING: EXTRA, EXTRA: MISSING}
+
+  - id: deterministic-output
+    tags: [metamorphic]
+    input: {args: [--reference, "{suite_dir}/../.aieval-work/edi/mutated/reference",
+                   --candidate, "{suite_dir}/../.aieval-work/edi/mutated/candidate", --lob, medical]}
+    checks:
+      - same_as: {case: cause-hints-are-specific}
+
+thresholds:
+  pass_rate: 1.0
+  metrics: {precision: 1.0, recall: 1.0}

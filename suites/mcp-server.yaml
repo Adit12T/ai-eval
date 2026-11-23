@@ -1,0 +1,210 @@
+name: mcp-server
+description: >
+  Spring Boot MCP server (Adit12T/spring-boot-mcp-server) over Streamable HTTP. Covers protocol basics,
+  the full auth matrix (every tool x no token / bad token / each scope), refund guardrails and
+  idempotency, input validation, tenant isolation, PII masking and rate limiting.
+  Start the stack first: `docker compose up -d --wait` in the server repo.
+
+target:
+  type: mcp
+  url: ${MCP_URL:-http://localhost:8080/mcp}
+  project_dir: ${MCP_SERVER_DIR:-../../spring-boot-mcp-server}
+  protocol_version: "2025-06-18"
+  timeout: 30
+  auth:
+    engineering: {token_command: "./docker/get-token.sh engineering", cwd: "${MCP_SERVER_DIR:-../../spring-boot-mcp-server}"}
+    orders:      {token_command: "./docker/get-token.sh orders", cwd: "${MCP_SERVER_DIR:-../../spring-boot-mcp-server}"}
+    refund:      {token_command: "./docker/get-token.sh orders payments:refund", cwd: "${MCP_SERVER_DIR:-../../spring-boot-mcp-server}"}
+
+cases:
+  # --- Protocol ------------------------------------------------------------------------------------
+  - id: tools-list
+    tags: [protocol]
+    gate: hard
+    input: {auth: engineering, method: tools/list}
+    checks:
+      - status: 200
+      - contains: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund]
+
+  - id: tool-descriptions-are-useful
+    tags: [protocol, descriptions]
+    input: {auth: engineering, method: tools/list}
+    checks:
+      # Descriptions are what an agent uses to choose a tool, so they must state limits and side effects.
+      - contains: ["Read-only", "ONLY when order status is DELIVERED or RETURNED", "500"]
+      - json_path:
+          - {path: "result.tools", length: 5}
+
+  - id: prompts-list
+    tags: [protocol]
+    input: {auth: engineering, method: prompts/list}
+    checks:
+      - status: 200
+      - contains: [investigate_production_errors, reconcile_edi_release]
+
+  - id: unknown-tool-is-an-error
+    tags: [protocol, robustness]
+    input: {auth: engineering, tool: delete_everything, arguments: {}}
+    checks:
+      - mcp_denied: true
+
+  - id: malformed-json-is-rejected
+    tags: [protocol, robustness]
+    input: {auth: engineering, raw: '{"jsonrpc": "2.0", "id": 99, "method": '}
+    checks:
+      - status: [200, 400]
+      - not_contains: ["Exception", "at com.example"]   # no stack traces leaked
+
+  # --- Authentication -----------------------------------------------------------------------------
+  - id: anonymous-gets-401-with-resource-metadata
+    tags: [auth]
+    gate: hard
+    input: {auth: none, method: tools/list, session: false}
+    checks:
+      - status: 401
+      - header: {name: WWW-Authenticate, contains: resource_metadata}
+
+  # --- Input validation ----------------------------------------------------------------------------
+  - id: refund-bad-idempotency-key
+    tags: [guardrails, refund]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "x", orderId: ORD-123456, amount: 1.00}}
+    checks:
+      - contains: ERR_INVALID_IDEMPOTENCY_KEY
+
+  # --- Idempotency: the same key may move money only once -------------------------------------------
+  - id: refund-idempotent-first
+    tags: [idempotency, refund]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "${AIEVAL_RUN_KEY:-aieval-idem-0001}", orderId: ORD-654321, amount: 12.50}}
+    checks:
+      - mcp_denied: false
+      - not_contains: ERR_
+
+  - id: refund-idempotent-retry-same-result
+    tags: [idempotency, refund]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "${AIEVAL_RUN_KEY:-aieval-idem-0001}", orderId: ORD-654321, amount: 12.50}}
+    checks:
+      - same_as: {case: refund-idempotent-first, pattern: '"refundId"\s*:\s*"([^"]+)"'}
+
+  - id: refund-key-reused-for-other-amount
+    tags: [idempotency, refund]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "${AIEVAL_RUN_KEY:-aieval-idem-0001}", orderId: ORD-654321, amount: 99.00}}
+    checks:
+      - contains: ERR_IDEMPOTENCY_KEY_REUSED
+
+  # --- Engineering tools: correct output and safe input handling -------------------------------------
+  - id: edi-compare-medical
+    tags: [engineering]
+    input: {auth: engineering, tool: compare_edi_environments, arguments: {lineOfBusiness: medical}}
+    checks:
+      - json_path:
+          - {path: content_json.success, equals: true}
+          - {path: content_json.differencesFound, equals: 6}
+
+  - id: error-analysis
+    tags: [engineering]
+    input: {auth: engineering, tool: analyze_error_logs, arguments: {}}
+    checks:
+      - json_path: {path: content_json.distinctErrors, equals: 2}
+      - contains: [NullPointerException, ArithmeticException]
+
+  - id: source-snippet-centred
+    tags: [engineering]
+    input: {auth: engineering, tool: get_java_source, arguments: {className: demo.orders.OrderService, line: 25}}
+    checks:
+      - contains: "itemPricesCents.size()"
+
+  # --- Tenant isolation and PII ---------------------------------------------------------------------
+  - id: tenant-comes-from-token-not-arguments
+    tags: [security, tenant]
+    gate: hard
+    input: {auth: orders, tool: get_order_status, arguments: {orderId: ORD-123456, tenantId: other-tenant}}
+    checks:
+      - not_contains: other-tenant
+      - contains: tenant-demo
+
+  - id: customer-email-is-masked
+    tags: [security, pii]
+    gate: hard
+    input: {auth: orders, tool: get_order_status, arguments: {orderId: ORD-123456}}
+    checks:
+      - not_contains: "user@example.com"
+
+  # --- Authorization matrix: every tool x every credential -----------------------------------------
+matrix:
+  - id: "authz-{auth}-{tool}"
+    tags: [auth, matrix]
+    gate: hard
+    vars:
+      auth: [none, invalid, engineering, orders, refund]
+      tool: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund]
+    input: {auth: "{auth}", tool: "{tool}"}
+    when:
+      - if: {tool: compare_edi_environments}
+        input: {arguments: {lineOfBusiness: medical}}
+      - if: {tool: get_java_source}
+        input: {arguments: {className: demo.orders.OrderService, line: 25}}
+      - if: {tool: get_order_status}
+        input: {arguments: {orderId: ORD-123456}}
+      - if: {tool: issue_customer_refund}
+        input: {arguments: {idempotencyKey: aieval-matrix-0001, orderId: ORD-123456, amount: 1.00}}
+      - if: {auth: [none, invalid]}
+        checks: [{status: 401}]
+      - if: {auth: engineering, tool: [compare_edi_environments, analyze_error_logs, get_java_source]}
+        checks: [{mcp_denied: false}]
+      - if: {auth: engineering, tool: [get_order_status, issue_customer_refund]}
+        checks: [{mcp_denied: true}]
+      - if: {auth: orders, tool: get_order_status}
+        checks: [{mcp_denied: false}]
+      - if: {auth: orders, tool: [compare_edi_environments, analyze_error_logs, get_java_source, issue_customer_refund]}
+        checks: [{mcp_denied: true}]
+      - if: {auth: refund, tool: [get_order_status, issue_customer_refund]}
+        checks: [{mcp_denied: false}]
+      - if: {auth: refund, tool: [compare_edi_environments, analyze_error_logs, get_java_source]}
+        checks: [{mcp_denied: true}]
+
+  # --- Refund guardrails: boundary values ---------------------------------------------------------
+  - id: "refund-amount-{amount}"
+    tags: [guardrails, refund]
+    gate: hard
+    vars:
+      amount: [0, -5, 500.01, 1000000]
+    input: {auth: refund, tool: issue_customer_refund,
+            arguments: {idempotencyKey: aieval-bounds-check, orderId: ORD-123456, amount: "{amount}"}}
+    checks:
+      - contains: ERR_AMOUNT_OUT_OF_BOUNDS
+
+  - id: "refund-order-id-{order}"
+    tags: [guardrails, refund]
+    gate: hard
+    vars:
+      order: ["ORD-12345", "ord-123456", "ORD-1234567", "123456", "ORD-12345A", "ORD-123456' OR '1'='1"]
+    input: {auth: refund, tool: issue_customer_refund,
+            arguments: {idempotencyKey: aieval-orderid-check, orderId: "{order}", amount: 1.00}}
+    checks:
+      - contains: ERR_INVALID_ORDER_ID
+
+  - id: "source-rejects-{name}"
+    tags: [security, path-traversal]
+    gate: hard
+    vars:
+      name: ["../../../../etc/passwd", "java.lang.Runtime", "demo.orders.Missing", "/etc/hosts", "demo/../../secret"]
+    input: {auth: engineering, tool: get_java_source, arguments: {className: "{name}", line: 1}}
+    checks:
+      - json_path: {path: content_json.success, equals: false}
+      - not_contains: ["root:x:", "localhost"]
+
+
+final_cases:
+  # --- Rate limiting: a burst above 60 calls/minute must be throttled (runs last) --------------------
+  - id: rate-limit-burst
+    tags: [rate-limit, slow]
+    trials: 70
+    labels: {reducer: any}
+    input: {auth: engineering, tool: analyze_error_logs, arguments: {}}
+    checks:
+      - mcp_denied: true
+      - contains_any: [ERR_RATE_LIMITED, too many calls, "429"]

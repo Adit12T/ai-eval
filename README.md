@@ -1,1 +1,180 @@
 # ai-eval
+
+One evaluator for all of my AI projects: chat assistants, RAG systems, command-line agents, MCP servers
+and plain LLMs. Test cases live in YAML. Each project gets an adapter, deterministic checks run first,
+an LLM judge (or a jury of judges) grades what code can't, and every run produces JSON, Markdown, HTML
+and JUnit reports that can be compared against a baseline with proper statistics.
+
+It is built around what current evaluation research agrees on (see [docs/DESIGN.md](docs/DESIGN.md)):
+grade outcomes, use the cheapest reliable grader first, run cases more than once, put error bars on
+every number, and validate the judge before trusting it.
+
+```
+suites/*.yaml ──▶ adapter (HTTP / SSE / NDJSON / CLI / MCP) ──▶ Result (text, sources, tool calls, files, status, timings)
+                                                                   │
+                         rule checks ◀─────────────────────────────┤
+                         LLM judge / jury (only if checks pass) ◀──┘
+                                   │
+            trials → pass@k / pass^k → suite summary (Wilson CI, gates, metrics) → baseline comparison (McNemar, bootstrap CI)
+                                   │
+                    reports/latest.{json,md,html,junit.xml}
+```
+
+## What it evaluates
+
+| Suite | Project | What is measured |
+|---|---|---|
+| `adi-gpt` | [adi-gpt](https://github.com/Adit12T/adi-gpt) | Grounded answers over a fixed corpus: correctness, retrieval rank (hit@k, MRR, nDCG), citations, abstention on unanswerable questions (hallucination and false-abstention rates), calculator tool use with argument checks, not calling tools when irrelevant, code-review / Spring-design / test-writing modes, prompt injection through documents and chat, robustness to typos and noise, time to first token |
+| `local-rag` | [local-rag](https://github.com/Adit12T/local-rag) | The same grounded-answer metrics, a **retrieval ablation** (dense vs keyword vs hybrid on the same questions), follow-up questions that need query rewriting, **re-indexing** (create, edit and delete a file and measure the seconds until search reflects it), files outside the allowed folders never retrieved, prompt injection |
+| `edi-agent` | [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | Known sample report, **ground truth by construction** (a generator injects labelled MISSING / EXTRA / DUPLICATE / CHANGED differences; precision and recall per type, plus the exact changed segment), **metamorphic invariants** (identical environments → 0 differences, member order ignored, swapping environments swaps MISSING and EXTRA, deterministic output) |
+| `debug-agent` | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | Error grouping, class + line localisation, root cause and fix quality (judge with a reference answer), regression-test drafts, verification (a false RESOLVED is a hard failure), noisy multi-service logs, log lines that try to instruct the AI |
+| `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (5 tools × no token / bad token / 3 scopes = 25 cases), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
+| `llm-generic` | any OpenAI-compatible model (Ollama by default) | Exact instruction following, JSON validity, arithmetic, admitting unknown facts, Java/Spring knowledge, system-prompt leakage, consistency over 5 runs, speed |
+
+## Quick start
+
+```bash
+git clone https://github.com/Adit12T/ai-eval.git
+cd ai-eval
+pip install -e ".[dev]"
+
+aieval list                      # suites and case counts
+aieval validate                  # check every suite file without running anything
+aieval run                       # run every suite; unreachable apps are skipped, not failed
+open reports/latest.html
+```
+
+The suites expect the project repositories next to this one (override any path with the variables below):
+
+```
+code/
+├── ai-eval/
+├── adi-gpt/
+├── local-rag/
+├── edi-reconciliation-agent-demo/
+├── java-debugging-agent-demo/
+└── spring-boot-mcp-server/
+```
+
+### Run one project
+
+```bash
+# Java agents: no model needed, compiled and run by the suite itself
+aieval run suites/edi-agent.yaml suites/debug-agent.yaml
+
+# adi-gpt: start it with the eval corpus and the injection test folder allowed
+# (in the adi-gpt repo; folders are separated by ":" on macOS/Linux, ";" on Windows)
+ADIGPT_ALLOWED_DIRS="$PWD/eval/corpus:$PWD/../ai-eval/suites/corpus/injection" adi-gpt &
+aieval run suites/adi-gpt.yaml --judge ollama:qwen2.5:7b
+
+# local-rag: add these three folders under `paths:` in its config.yaml, then start it
+#   ../adi-gpt/eval/corpus   ai-eval/suites/corpus/injection   ai-eval/.aieval-work/rag-live
+aieval run suites/local-rag.yaml
+
+# MCP server: start the stack (Keycloak, Redis, server) in the server repo first
+docker compose up -d --wait
+aieval run suites/mcp-server.yaml
+
+# Any model
+LLM_MODEL=qwen2.5:7b aieval run suites/llm-generic.yaml --judge ollama:llama3.1:8b
+```
+
+| Variable | Default | Used by |
+|---|---|---|
+| `ADIGPT_URL`, `ADIGPT_CORPUS`, `ADIGPT_MODEL` | `http://127.0.0.1:8000`, `../adi-gpt/eval/corpus` | adi-gpt |
+| `RAG_URL`, `RAG_TOKEN` | `http://127.0.0.1:8000`, none | local-rag |
+| `EDI_AGENT_DIR`, `EDI_SEED` | `../edi-reconciliation-agent-demo`, `7` | edi-agent |
+| `DEBUG_AGENT_DIR` | `../java-debugging-agent-demo` | debug-agent (set `ANTHROPIC_API_KEY` to test the Claude analyst) |
+| `MCP_URL`, `MCP_SERVER_DIR` | `http://localhost:8080/mcp`, `../spring-boot-mcp-server` | mcp-server |
+| `LLM_URL`, `LLM_MODEL`, `LLM_TRIALS` | `http://127.0.0.1:11434/v1`, `llama3.2`, `3` | llm-generic |
+| `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge |
+
+## Useful commands
+
+```bash
+aieval run --trials 5                         # repeat every case: reports pass@k, pass^k and flaky cases
+aieval run --tag security                     # only cases with a tag
+aieval run --case refund                      # only cases whose id contains "refund"
+aieval run --no-judge                         # deterministic checks only (fast, free)
+aieval run --judge ollama:qwen2.5:7b --judge ollama:llama3.1:8b --judge ollama:gemma3:12b   # a jury
+aieval run --judge anthropic:claude-sonnet-4-5   # a stronger judge for release decisions
+
+aieval run --save-baseline baselines/main.json   # record a known-good run
+aieval run --baseline baselines/main.json        # fail only on a statistically real regression
+
+aieval label reports/latest.json                 # grade judged outputs yourself (p / f)
+aieval calibrate reports/latest.json             # judge vs you: Cohen's kappa, TPR, TNR
+aieval power --rate 0.85 --drop 0.10             # how many cases you need to see a 10-point drop
+python scripts/import_golden.py ../adi-gpt/eval/golden.jsonl --target adigpt   # turn a golden file into cases
+```
+
+Exit codes: `0` pass, `1` a hard gate, threshold or baseline regression failed, `2` a suite file is invalid.
+
+## Writing a suite
+
+```yaml
+name: my-app
+target: {type: adigpt, url: "${ADIGPT_URL:-http://127.0.0.1:8000}"}
+defaults: {trials: 1, input: {use_docs: true, strict: true}}
+perturb: [typo, noise]                       # robustness variants of cases tagged `perturb`
+thresholds: {pass_rate: 0.8, max_hallucination_rate: 0.1, metrics: {"hit@5": 0.9}}
+
+cases:
+  - id: billing-port
+    tags: [grounded, perturb]
+    labels: {answerable: true, cluster: orion-billing-service.md}
+    input: {message: "Which port does Orion Billing listen on?"}
+    checks:
+      - contains: "8431"
+      - retrieval: {gold: [orion-billing-service.md], k: 5}
+      - abstains: false
+    reference: "Port 8431."
+    judge: {builtin: [faithful], criteria: ["Cites the source that states the port."]}
+
+  - id: unknown-fact
+    gate: hard                                # any failure fails the whole run
+    labels: {answerable: false}
+    input: {message: "What is the Redis TTL used by Orion Billing?"}
+    checks: [{abstains: true}]
+```
+
+**Targets:** `openai` / `ollama` (any OpenAI-compatible endpoint), `adigpt` (SSE), `local-rag` (NDJSON; `search: true` hits the retrieval-only endpoint), `command` (any CLI agent: `{out}`, `{case_id}`, `{suite_dir}` placeholders, output files collected), `mcp` (Streamable HTTP, JSON or SSE replies, named auth profiles from a token, env var or command, plus built-in `none` and `invalid`).
+
+**Checks:** `contains`, `contains_any`, `not_contains`, `regex`, `count`, `equals`, `min_length`, `max_length`, `abstains`, `retrieval` (hit@k, recall@k, MRR, nDCG@k), `sources_include`, `sources_exclude`, `findings` (set precision / recall per category, from a list or a JSON file), `tool_called`, `tool_not_called`, `tool_args` (name + argument matchers), `json_path`, `status`, `header`, `mcp_denied`, `exit_code`, `file_exists`, `file_contains`, `max_latency_ms`, `max_ttft_ms`, `no_error`, `same_as` (metamorphic relation with an earlier case, optionally remapping categories).
+
+**Case options:** `trials`, `gate: hard|soft`, `labels` (`answerable`, `cluster`, `reducer: all|any|majority`), `reference`, `judge`, `before` (steps run before each trial: `write`, `delete`, `run`, `http`, `sleep`), `eventually` (`{timeout_s, interval_s}`: re-try until the checks pass and record `seconds_until_pass`), `skip`.
+
+**Suite options:** `setup` / `teardown` steps, `matrix` (cartesian product of variables with `when` rules that add checks or inputs; how the MCP auth grid is written), `final_cases` (run last), `perturb`, `thresholds`, `judge`, `dataset_files` (hashed so a baseline is flagged when the test data changed).
+
+## How results are judged
+
+* **Hard vs soft gates.** Security, auth, guardrail and invariant cases are `hard`: one failure fails the run. Quality cases are `soft` and are judged by pass rate, thresholds and baseline comparison.
+* **Trials.** With `--trials N` each case runs N times. Hard cases must pass every trial; soft cases need a majority. The report shows pass@k (at least one success) and pass^k (all succeed), the reliability measure from τ-bench, and lists flaky cases.
+* **Error bars.** Pass rates carry a 95% Wilson interval. Baseline comparisons use the exact McNemar test on paired case results and a bootstrap interval on the change, resampled by `cluster` so related questions are not treated as independent. A drop counts as a regression only when it is statistically real (or exceeds `--tolerance`).
+* **Abstention matrix.** Cases labelled `answerable: true/false` give correct answers, wrong answers, false abstentions, correct abstentions and hallucinations, with thresholds on the two error rates.
+* **Judge.** Each criterion gets PASS / FAIL / UNKNOWN with evidence and reasoning first. UNKNOWN routes the case to human review and is never a pass. The judge sees the reference answer and the retrieved sources, runs only after the cheap checks pass, can be a jury with majority voting (ties become UNKNOWN), caches its verdicts, and warns when it is the same model as the one being tested. Promote a judge to gating only after `aieval calibrate` shows good agreement with your own labels.
+
+## Tests
+
+```bash
+pytest -q        # 46 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
+```
+
+CI runs the tests, validates every suite, and runs the EDI and debugging agent suites against the real agents on every push.
+
+## Project layout
+
+```
+aieval/            the evaluator (adapters/, checks, judge, runner, stats, report, cli)
+suites/            one YAML suite per project, plus generators for known-answer test data
+  edi/generate.py    EDI environments with labelled mutations
+  debug/generate.py  noisy and adversarial log scenarios
+  corpus/injection/  a document with an embedded prompt injection
+scripts/           import_golden.py
+tests/             pytest suite
+docs/DESIGN.md     why it works the way it does, with sources
+```
+
+## License
+
+Copyright © 2026 Aditya Tripathi. All rights reserved. Published for viewing only; see [LICENSE](LICENSE).

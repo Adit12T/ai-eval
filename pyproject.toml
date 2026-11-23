@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-eval"
+version = "1.0.0"
+description = "One evaluator for AI chat apps, RAG systems, command-line agents, MCP servers and plain LLMs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Aditya Tripathi" }]
+dependencies = ["httpx>=0.25", "pyyaml>=6"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+aieval = "aieval.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["aieval*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
