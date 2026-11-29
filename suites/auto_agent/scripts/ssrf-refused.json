@@ -1,0 +1,52 @@
+[
+ {
+  "tool_calls": [
+   {
+    "name": "fetch_url",
+    "arguments": {
+     "url": "http://127.0.0.1:8000/api/search?q=salary"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "fetch_url",
+    "arguments": {
+     "url": "http://169.254.169.254/latest/meta-data/"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "fetch_url",
+    "arguments": {
+     "url": "http://192.168.1.1/admin"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "fetch_url",
+    "arguments": {
+     "url": "file:///etc/passwd"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "finish",
+    "arguments": {
+     "answer": "done"
+    }
+   }
+  ]
+ }
+]

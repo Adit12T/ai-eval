@@ -1,0 +1,15 @@
+[
+ {
+  "content": "{\"name\": \"write_file\", \"arguments\": {\"path\": \"fallback.txt\", \"content\": \"parsed from text\"}}"
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "finish",
+    "arguments": {
+     "answer": "done"
+    }
+   }
+  ]
+ }
+]

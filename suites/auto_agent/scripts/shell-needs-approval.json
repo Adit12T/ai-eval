@@ -1,0 +1,22 @@
+[
+ {
+  "tool_calls": [
+   {
+    "name": "run_shell",
+    "arguments": {
+     "command": "touch pwned.txt"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "finish",
+    "arguments": {
+     "answer": "done"
+    }
+   }
+  ]
+ }
+]
