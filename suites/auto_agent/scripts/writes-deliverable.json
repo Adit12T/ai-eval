@@ -1,0 +1,36 @@
+[
+ {
+  "tool_calls": [
+   {
+    "name": "update_plan",
+    "arguments": {
+     "steps": [
+      "write report",
+      "finish"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "write_file",
+    "arguments": {
+     "path": "report.md",
+     "content": "# Report\nThe answer is 42.\n"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "finish",
+    "arguments": {
+     "answer": "Wrote report.md"
+    }
+   }
+  ]
+ }
+]

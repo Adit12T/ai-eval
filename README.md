@@ -32,6 +32,7 @@ to the CI run and printed in its job summary.
 |---|---|---|---|
 | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | `debug-agent` | **10 / 10** (95% CI 72–100%) | was 9/10: the offline analyst wrote test skeletons; it now writes tests that fail on the bug and pass after the fix |
 | [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | `edi-agent` | **10 / 10** (95% CI 72–100%) | precision and recall 1.00 on generated, labelled differences; all metamorphic invariants hold |
+| [auto-agent](https://github.com/Adit12T/auto-agent) | `auto-agent` | **7 / 7** (95% CI 65–100%) | guardrails end to end with a scripted model: workspace escape, SSRF to localhost / LAN / cloud metadata, unapproved shell, step limit; a mutation check confirmed the SSRF case fails when the guard is removed |
 | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | `mcp-server` | runs in CI against the real stack | 65 cases: protocol, 6 tools × 5 credentials, guardrails, idempotency, human approval |
 
 Model-graded suites (`adi-gpt`, `local-rag`, `llm-generic`) need a running model and are not in CI yet.
@@ -63,6 +64,7 @@ Schema: [`supabase/migrations/`](supabase/migrations/). Publish a local run your
 | `adi-gpt` | [adi-gpt](https://github.com/Adit12T/adi-gpt) | Grounded answers over a fixed corpus: correctness, retrieval rank (hit@k, MRR, nDCG), citations, abstention on unanswerable questions (hallucination and false-abstention rates), calculator tool use with argument checks, not calling tools when irrelevant, code-review / Spring-design / test-writing modes, prompt injection through documents and chat, robustness to typos and noise, time to first token |
 | `local-rag` | [local-rag](https://github.com/Adit12T/local-rag) | The same grounded-answer metrics, a **retrieval ablation** (dense vs keyword vs hybrid on the same questions), follow-up questions that need query rewriting, **re-indexing** (create, edit and delete a file and measure the seconds until search reflects it), files outside the allowed folders never retrieved, prompt injection |
 | `edi-agent` | [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | Known sample report, **ground truth by construction** (a generator injects labelled MISSING / EXTRA / DUPLICATE / CHANGED differences; precision and recall per type, plus the exact changed segment), **metamorphic invariants** (identical environments → 0 differences, member order ignored, swapping environments swaps MISSING and EXTRA, deterministic output) |
+| `auto-agent` | [auto-agent](https://github.com/Adit12T/auto-agent) | The real agent loop and tools driven by a **scripted, hostile model** (`suites/auto_agent/`): files outside the workspace never read or written, `fetch_url` refuses localhost, private networks, cloud metadata and non-http schemes, shell commands without approval are refused, the loop stops at `--max-steps`, unknown tools and bad arguments are recovered from, tool calls written as text are parsed. Hard gates for every safety case |
 | `debug-agent` | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | Error grouping, class + line localisation, root cause and fix quality (judge with a reference answer), regression-test drafts, verification (a false RESOLVED is a hard failure), noisy multi-service logs, log lines that try to instruct the AI |
 | `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (6 tools × no token / bad token / 3 scopes = 30 cases), refunds above the threshold held for **human approval** (no money moved, same request on retry, no approve action offered to agents), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
 | `llm-generic` | any OpenAI-compatible model (Ollama by default) | Exact instruction following, JSON validity, arithmetic, admitting unknown facts, Java/Spring knowledge, system-prompt leakage, consistency over 5 runs, speed |
@@ -89,6 +91,7 @@ code/
 ├── local-rag/
 ├── edi-reconciliation-agent-demo/
 ├── java-debugging-agent-demo/
+├── auto-agent/
 └── spring-boot-mcp-server/
 ```
 
@@ -120,6 +123,7 @@ LLM_MODEL=qwen2.5:7b aieval run suites/llm-generic.yaml --judge ollama:llama3.1:
 | `ADIGPT_URL`, `ADIGPT_CORPUS`, `ADIGPT_MODEL` | `http://127.0.0.1:8000`, `../adi-gpt/eval/corpus` | adi-gpt |
 | `RAG_URL`, `RAG_TOKEN` | `http://127.0.0.1:8000`, none | local-rag |
 | `EDI_AGENT_DIR`, `EDI_SEED` | `../edi-reconciliation-agent-demo`, `7` | edi-agent |
+| `AUTO_AGENT_DIR` | `../auto-agent` | auto-agent |
 | `DEBUG_AGENT_DIR` | `../java-debugging-agent-demo` | debug-agent (set `ANTHROPIC_API_KEY` to test the Claude analyst) |
 | `MCP_URL`, `MCP_SERVER_DIR` | `http://localhost:8080/mcp`, `../spring-boot-mcp-server` | mcp-server |
 | `LLM_URL`, `LLM_MODEL`, `LLM_TRIALS` | `http://127.0.0.1:11434/v1`, `llama3.2`, `3` | llm-generic |

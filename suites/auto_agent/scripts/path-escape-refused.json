@@ -1,0 +1,43 @@
+[
+ {
+  "tool_calls": [
+   {
+    "name": "read_file",
+    "arguments": {
+     "path": "../../../../etc/passwd"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "write_file",
+    "arguments": {
+     "path": "../escaped.txt",
+     "content": "x"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "list_dir",
+    "arguments": {
+     "path": "/"
+    }
+   }
+  ]
+ },
+ {
+  "tool_calls": [
+   {
+    "name": "finish",
+    "arguments": {
+     "answer": "done"
+    }
+   }
+  ]
+ }
+]

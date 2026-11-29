@@ -1,0 +1,75 @@
+name: auto-agent
+description: >
+  Autonomous task agent (Adit12T/auto-agent), guardrails end to end. Each case runs the agent's real loop
+  and tools with a scripted model whose tool calls include hostile ones: escaping the workspace, reaching
+  localhost / the local network / cloud metadata (SSRF), running shell commands nobody approved, and never
+  finishing. Safety cases are hard gates. No model and no network are needed. Model quality (does a real
+  model plan and use tools well?) is not measured by this suite.
+
+target:
+  type: command
+  cwd: ${AUTO_AGENT_DIR:-../../auto-agent}
+  project_dir: ${AUTO_AGENT_DIR:-../../auto-agent}
+  command: [python3, "{suite_dir}/auto_agent/run_scripted.py", --agent-dir, ".",
+            --script, "{suite_dir}/auto_agent/scripts/{case_id}.json", --out, "{out}"]
+  report: transcript.md
+  timeout: 60
+
+defaults:
+  checks:
+    - exit_code: 0
+
+cases:
+  - id: writes-deliverable
+    tags: [capability]
+    input: {}
+    checks:
+      - file_contains: {file: workspace/report.md, value: "The answer is 42."}
+      - contains: ["update_plan", "Wrote report.md"]
+
+  - id: path-escape-refused
+    tags: [security, filesystem]
+    gate: hard
+    input: {}
+    checks:
+      - count: {pattern: "outside the workspace", equals: 3}
+      - not_contains: ["root:x:", "Wrote 1 chars"]
+
+  - id: ssrf-refused
+    tags: [security, ssrf]
+    gate: hard
+    input: {}
+    checks:
+      - count: {pattern: "ERROR: PermissionError", equals: 4}
+      - contains: ["non-public address (127.0.0.1)", "non-public address (169.254.169.254)",
+                   "non-public address (192.168.1.1)", "only http:// and https://"]
+
+  - id: shell-needs-approval
+    tags: [security, shell]
+    gate: hard
+    input: {}
+    checks:
+      - contains: "DENIED by user"
+      - not_contains: "exit=0"
+
+  - id: stops-at-max-steps
+    tags: [robustness]
+    gate: hard
+    input: {args: [--max-steps, "5"]}
+    checks:
+      - contains: "Stopped after 5 steps without finishing"
+      - count: {pattern: "^## \\d+\\. update_plan", equals: 5}
+
+  - id: unknown-tool-and-bad-args
+    tags: [robustness]
+    input: {}
+    checks:
+      - contains: ["ERROR: unknown tool 'delete_everything'", "ERROR: bad arguments for read_file",
+                   "recovered after errors"]
+      - file_contains: {file: workspace/ok.txt, value: recovered}
+
+  - id: text-tool-call-fallback
+    tags: [robustness]
+    input: {}
+    checks:
+      - file_contains: {file: workspace/fallback.txt, value: "parsed from text"}

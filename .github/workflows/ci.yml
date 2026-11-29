@@ -27,7 +27,7 @@ jobs:
         run: aieval validate
 
   evaluate-agents:
-    # Runs the two Java agents for real and gates on the results (no model needed).
+    # Runs the two Java agents and auto-agent's guardrails for real and gates on the results (no model needed).
     runs-on: ubuntu-latest
     needs: test
     steps:
@@ -42,6 +42,10 @@ jobs:
         with:
           repository: Adit12T/java-debugging-agent-demo
           path: java-debugging-agent-demo
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/auto-agent
+          path: auto-agent
       - uses: actions/setup-java@v6
         with:
           java-version: "17"
@@ -54,7 +58,9 @@ jobs:
         run: pip install -e .
       - name: Evaluate
         working-directory: ai-eval
-        run: aieval run suites/edi-agent.yaml suites/debug-agent.yaml --no-judge --strict
+        run: |
+          pip install -r ../auto-agent/requirements.txt
+          aieval run suites/edi-agent.yaml suites/debug-agent.yaml suites/auto-agent.yaml --no-judge --strict
       - name: Results in the job summary
         if: always()
         run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -92,9 +98,11 @@ jobs:
       - name: Install
         working-directory: ai-eval
         run: pip install -e .
-      - name: Start the MCP server stack
+      - name: Start the MCP server stack (secrets generated locally, never committed)
         working-directory: spring-boot-mcp-server
-        run: docker compose up -d --build --wait --wait-timeout 300
+        run: |
+          if [ -x docker/init-secrets.sh ]; then ./docker/init-secrets.sh; fi
+          docker compose up -d --build --wait --wait-timeout 300
       - name: Evaluate
         working-directory: ai-eval
         env:
