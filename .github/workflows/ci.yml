@@ -78,6 +78,7 @@ jobs:
         with:
           repository: Adit12T/spring-boot-mcp-server
           path: spring-boot-mcp-server
+          ref: feat/refund-human-approval
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
