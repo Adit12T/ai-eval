@@ -58,6 +58,14 @@ jobs:
       - name: Results in the job summary
         if: always()
         run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish results to Supabase (main only; needs the SUPABASE_DB_URL secret)
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: ai-eval
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then echo "SUPABASE_DB_URL not set; skipping"; exit 0; fi
+          pip install -q ".[publish]" && aieval publish reports/latest.json
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
@@ -96,6 +104,14 @@ jobs:
       - name: Results in the job summary
         if: always()
         run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish results to Supabase (main only; needs the SUPABASE_DB_URL secret)
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: ai-eval
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then echo "SUPABASE_DB_URL not set; skipping"; exit 0; fi
+          pip install -q ".[publish]" && aieval publish reports/latest.json
       - name: Server logs on failure
         if: failure()
         working-directory: spring-boot-mcp-server

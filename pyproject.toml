@@ -14,6 +14,7 @@ dependencies = ["httpx>=0.25", "pyyaml>=6"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+publish = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
 aieval = "aieval.cli:main"

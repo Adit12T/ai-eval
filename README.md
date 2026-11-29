@@ -36,6 +36,26 @@ to the CI run and printed in its job summary.
 
 Model-graded suites (`adi-gpt`, `local-rag`, `llm-generic`) need a running model and are not in CI yet.
 
+### Results history (Supabase)
+
+Every CI run on `main` is stored in a Supabase Postgres database (`aieval publish`), one row per suite
+run and one per case, so pass rates can be tracked over time instead of read from one report. The data
+is public and read-only: Row Level Security allows `select` only, and only CI can write, through the
+`SUPABASE_DB_URL` secret.
+
+```bash
+# SUPABASE_PUBLISHABLE_KEY: the project's publishable key (Supabase dashboard > Project Settings > API Keys)
+# latest result per suite
+curl -s "https://<project-ref>.supabase.co/rest/v1/eval_latest?select=*" \
+  -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
+# history of one suite
+curl -s "https://<project-ref>.supabase.co/rest/v1/eval_runs?suite=eq.edi-agent&order=created_at.desc&select=created_at,passed,total,gate_ok,commit_sha" \
+  -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
+```
+
+Schema: [`supabase/migrations/`](supabase/migrations/). Publish a local run yourself with
+`pip install -e ".[publish]"` and `SUPABASE_DB_URL=... aieval publish reports/latest.json`.
+
 ## What it evaluates
 
 | Suite | Project | What is measured |
@@ -115,6 +135,7 @@ aieval run --no-judge                         # deterministic checks only (fast,
 aieval run --judge ollama:qwen2.5:7b --judge ollama:llama3.1:8b --judge ollama:gemma3:12b   # a jury
 aieval run --judge anthropic:claude-sonnet-4-5   # a stronger judge for release decisions
 
+aieval publish reports/latest.json               # store the run in Postgres / Supabase (SUPABASE_DB_URL)
 aieval run --save-baseline baselines/main.json   # record a known-good run
 aieval run --baseline baselines/main.json        # fail only on a statistically real regression
 
@@ -173,7 +194,7 @@ cases:
 ## Tests
 
 ```bash
-pytest -q        # 46 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
+pytest -q        # 49 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
 ```
 
 CI runs the tests, validates every suite, runs the EDI and debugging agent suites against the real agents, and starts
@@ -189,6 +210,7 @@ suites/            one YAML suite per project, plus generators for known-answer 
   corpus/injection/  a document with an embedded prompt injection
 scripts/           import_golden.py
 tests/             pytest suite
+supabase/          database schema for the results history
 docs/DESIGN.md     why it works the way it does, with sources
 ```
 
