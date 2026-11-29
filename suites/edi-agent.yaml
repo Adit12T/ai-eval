@@ -22,7 +22,7 @@ defaults:
   checks:
     - exit_code: 0
 
-findings_pattern: &findings '^\| (MISSING|EXTRA|DUPLICATE|CHANGED|NO_FILES) \| (\S+) \|'
+findings_pattern: &findings '^\| (?:F\d+ \| )?(MISSING|EXTRA|DUPLICATE|CHANGED|NO_FILES) \| (\S+) \|'
 
 cases:
   # --- Shipped sample data: known answers from the repo's own sample report ------------------
@@ -63,7 +63,7 @@ cases:
           min_precision: 1.0
           min_recall: 1.0
       - findings:
-          pattern: '^\| (CHANGED) \| (\S+) \| (DTP|HD):'
+          pattern: '^\| (?:F\d+ \| )?(CHANGED) \| (\S+) \| (DTP|HD):'
           expected_file: ../.aieval-work/edi/mutated/expected_fields.json
       - contains: "GENSKIP: enabled only in reference"
       - not_contains: "| M9001 |"

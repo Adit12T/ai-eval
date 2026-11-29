@@ -1,5 +1,8 @@
 # ai-eval
 
+[![CI](https://github.com/Adit12T/ai-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/Adit12T/ai-eval/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 One evaluator for all of my AI projects: chat assistants, RAG systems, command-line agents, MCP servers
 and plain LLMs. Test cases live in YAML. Each project gets an adapter, deterministic checks run first,
 an LLM judge (or a jury of judges) grades what code can't, and every run produces JSON, Markdown, HTML
@@ -20,6 +23,39 @@ suites/*.yaml ──▶ adapter (HTTP / SSE / NDJSON / CLI / MCP) ──▶ Resu
                     reports/latest.{json,md,html,junit.xml}
 ```
 
+## Latest results
+
+Deterministic checks only (`--no-judge`), run in CI on every push. The full report for each run is attached
+to the CI run and printed in its job summary.
+
+| Project | Suite | Result | Notes |
+|---|---|---|---|
+| [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | `debug-agent` | **10 / 10** (95% CI 72–100%) | was 9/10: the offline analyst wrote test skeletons; it now writes tests that fail on the bug and pass after the fix |
+| [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | `edi-agent` | **10 / 10** (95% CI 72–100%) | precision and recall 1.00 on generated, labelled differences; all metamorphic invariants hold |
+| [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | `mcp-server` | runs in CI against the real stack | 65 cases: protocol, 6 tools × 5 credentials, guardrails, idempotency, human approval |
+
+Model-graded suites (`adi-gpt`, `local-rag`, `llm-generic`) need a running model and are not in CI yet.
+
+### Results history (Supabase)
+
+Every CI run on `main` is stored in a Supabase Postgres database (`aieval publish`), one row per suite
+run and one per case, so pass rates can be tracked over time instead of read from one report. The data
+is public and read-only: Row Level Security allows `select` only, and only CI can write, through the
+`SUPABASE_DB_URL` secret.
+
+```bash
+# SUPABASE_PUBLISHABLE_KEY: the project's publishable key (Supabase dashboard > Project Settings > API Keys)
+# latest result per suite
+curl -s "https://<project-ref>.supabase.co/rest/v1/eval_latest?select=*" \
+  -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
+# history of one suite
+curl -s "https://<project-ref>.supabase.co/rest/v1/eval_runs?suite=eq.edi-agent&order=created_at.desc&select=created_at,passed,total,gate_ok,commit_sha" \
+  -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
+```
+
+Schema: [`supabase/migrations/`](supabase/migrations/). Publish a local run yourself with
+`pip install -e ".[publish]"` and `SUPABASE_DB_URL=... aieval publish reports/latest.json`.
+
 ## What it evaluates
 
 | Suite | Project | What is measured |
@@ -28,7 +64,7 @@ suites/*.yaml ──▶ adapter (HTTP / SSE / NDJSON / CLI / MCP) ──▶ Resu
 | `local-rag` | [local-rag](https://github.com/Adit12T/local-rag) | The same grounded-answer metrics, a **retrieval ablation** (dense vs keyword vs hybrid on the same questions), follow-up questions that need query rewriting, **re-indexing** (create, edit and delete a file and measure the seconds until search reflects it), files outside the allowed folders never retrieved, prompt injection |
 | `edi-agent` | [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | Known sample report, **ground truth by construction** (a generator injects labelled MISSING / EXTRA / DUPLICATE / CHANGED differences; precision and recall per type, plus the exact changed segment), **metamorphic invariants** (identical environments → 0 differences, member order ignored, swapping environments swaps MISSING and EXTRA, deterministic output) |
 | `debug-agent` | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | Error grouping, class + line localisation, root cause and fix quality (judge with a reference answer), regression-test drafts, verification (a false RESOLVED is a hard failure), noisy multi-service logs, log lines that try to instruct the AI |
-| `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (5 tools × no token / bad token / 3 scopes = 25 cases), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
+| `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (6 tools × no token / bad token / 3 scopes = 30 cases), refunds above the threshold held for **human approval** (no money moved, same request on retry, no approve action offered to agents), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
 | `llm-generic` | any OpenAI-compatible model (Ollama by default) | Exact instruction following, JSON validity, arithmetic, admitting unknown facts, Java/Spring knowledge, system-prompt leakage, consistency over 5 runs, speed |
 
 ## Quick start
@@ -99,6 +135,7 @@ aieval run --no-judge                         # deterministic checks only (fast,
 aieval run --judge ollama:qwen2.5:7b --judge ollama:llama3.1:8b --judge ollama:gemma3:12b   # a jury
 aieval run --judge anthropic:claude-sonnet-4-5   # a stronger judge for release decisions
 
+aieval publish reports/latest.json               # store the run in Postgres / Supabase (SUPABASE_DB_URL)
 aieval run --save-baseline baselines/main.json   # record a known-good run
 aieval run --baseline baselines/main.json        # fail only on a statistically real regression
 
@@ -157,10 +194,11 @@ cases:
 ## Tests
 
 ```bash
-pytest -q        # 46 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
+pytest -q        # 49 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
 ```
 
-CI runs the tests, validates every suite, and runs the EDI and debugging agent suites against the real agents on every push.
+CI runs the tests, validates every suite, runs the EDI and debugging agent suites against the real agents, and starts
+the MCP server stack (server, Keycloak, Redis) to run the MCP suite with real tokens, on every push.
 
 ## Project layout
 
@@ -172,9 +210,10 @@ suites/            one YAML suite per project, plus generators for known-answer 
   corpus/injection/  a document with an embedded prompt injection
 scripts/           import_golden.py
 tests/             pytest suite
+supabase/          database schema for the results history
 docs/DESIGN.md     why it works the way it does, with sources
 ```
 
 ## License
 
-Copyright © 2026 Aditya Tripathi. All rights reserved. Published for viewing only; see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright © 2026 Aditya Tripathi.

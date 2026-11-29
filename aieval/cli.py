@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -164,6 +165,17 @@ def cmd_power(a) -> int:
     return 0
 
 
+def cmd_publish(a) -> int:
+    from .publish import publish
+    url = a.url or os.environ.get("SUPABASE_DB_URL")
+    if not url:
+        print("error: set SUPABASE_DB_URL (or pass --url) to publish", file=sys.stderr)
+        return 2
+    ids = publish(a.results, url)
+    print(f"Published {len(ids)} suite run(s): ids {ids}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="aieval", description="Evaluate AI apps, RAG systems, agents and MCP servers.")
     p.add_argument("--version", action="version", version=f"ai-eval {__version__}")
@@ -212,6 +224,11 @@ def main(argv: list[str] | None = None) -> int:
     pw.add_argument("--drop", type=float, default=0.10)
     pw.add_argument("--power", type=float, default=0.8)
     pw.set_defaults(fn=cmd_power)
+
+    pu = sub.add_parser("publish", help="store a run report in Postgres / Supabase (needs SUPABASE_DB_URL)")
+    pu.add_argument("results", nargs="?", default="reports/latest.json")
+    pu.add_argument("--url", help="Postgres connection string (default: SUPABASE_DB_URL)")
+    pu.set_defaults(fn=cmd_publish)
 
     a = p.parse_args(argv)
     try:
