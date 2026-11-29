@@ -217,6 +217,92 @@ class Runner:
         return out
 
 
+def _mean(values: list) -> float:
+    return sum(values) / len(values)
+
+
+def _reliability(multi: list) -> dict:
+    """pass@k / pass^k over cases that ran more than one trial."""
+    return {"mean_trial_pass_rate": _mean([c["pass_rate"] for c in multi]),
+            "pass^k": _mean([c[f"pass^{c['trials_run']}"] for c in multi]),
+            "pass@k": _mean([c[f"pass@{c['trials_run']}"] for c in multi]),
+            "flaky_cases": [c["id"] for c in multi if 0 < c["trials_passed"] < c["trials_run"]]}
+
+
+def _by_tag(cases: list) -> dict:
+    counts = defaultdict(lambda: [0, 0])
+    for c in cases:
+        for t in c["tags"] or ["untagged"]:
+            counts[t][1] += 1
+            counts[t][0] += c["status"] == "passed"
+    return {t: {"passed": p, "total": tot, "rate": p / tot} for t, (p, tot) in sorted(counts.items())}
+
+
+def _metric_means(cases: list) -> dict:
+    values = defaultdict(list)
+    for c in cases:
+        for k, v in c["metrics"].items():
+            values[k].append(v)
+    return {k: _mean(v) for k, v in sorted(values.items())}
+
+
+def _abstention(labelled: list) -> dict:
+    """Confusion matrix for answerable / unanswerable cases, plus the two error rates."""
+    m = {"correct_answer": 0, "wrong_answer": 0, "false_abstention": 0, "correct_abstention": 0, "hallucination": 0}
+    for c in labelled:
+        if not c["labels"]["answerable"]:
+            m["correct_abstention" if c["abstained"] else "hallucination"] += 1
+        elif c["abstained"]:
+            m["false_abstention"] += 1
+        else:
+            m["correct_answer" if c["status"] == "passed" else "wrong_answer"] += 1
+    answerable = sum(1 for c in labelled if c["labels"]["answerable"])
+    unanswerable = len(labelled) - answerable
+    m["hallucination_rate"] = m["hallucination"] / unanswerable if unanswerable else 0.0
+    m["false_abstention_rate"] = m["false_abstention"] / answerable if answerable else 0.0
+    return m
+
+
+def _robustness(cases: list, perturbed: list) -> dict:
+    passed = {c["id"]: c["status"] == "passed" for c in cases}
+    rob = defaultdict(lambda: [0, 0, 0])
+    for c in perturbed:
+        r = rob[c["labels"]["perturbation"]]
+        r[0] += passed.get(c["labels"]["perturbation_of"], False)
+        r[1] += c["status"] == "passed"
+        r[2] += 1
+    return {k: {"original_rate": a / t, "perturbed_rate": b / t, "delta": (b - a) / t, "cases": t}
+            for k, (a, b, t) in rob.items()}
+
+
+def _judge_summary(judged: list) -> dict:
+    verdicts = [j["verdict"] for j in judged]
+    summary = {k: verdicts.count(k) for k in ("PASS", "FAIL", "UNKNOWN", "ERROR")}
+    agree = [j["juror_agreement"] for j in judged if "juror_agreement" in j]
+    if agree:
+        summary["juror_agreement"] = _mean(agree)
+    return summary
+
+
+def _threshold_failures(s: dict, th: dict) -> list[str]:
+    fails = []
+    abstention = s.get("abstention")
+    if "pass_rate" in th and s["pass_rate"] < th["pass_rate"]:
+        fails.append(f"pass_rate {s['pass_rate']:.2f} < {th['pass_rate']}")
+    if "p95_latency_ms" in th and s["latency_ms"]["p95"] > th["p95_latency_ms"]:
+        fails.append(f"p95 latency {s['latency_ms']['p95']:.0f} > {th['p95_latency_ms']}")
+    if "p95_ttft_ms" in th and s["ttft_ms"] and s["ttft_ms"]["p95"] > th["p95_ttft_ms"]:
+        fails.append(f"p95 TTFT {s['ttft_ms']['p95']:.0f} > {th['p95_ttft_ms']}")
+    if "max_hallucination_rate" in th and abstention and abstention["hallucination_rate"] > th["max_hallucination_rate"]:
+        fails.append(f"hallucination rate {abstention['hallucination_rate']:.2f} > {th['max_hallucination_rate']}")
+    if "max_false_abstention_rate" in th and abstention and abstention["false_abstention_rate"] > th["max_false_abstention_rate"]:
+        fails.append(f"false abstention rate {abstention['false_abstention_rate']:.2f} > {th['max_false_abstention_rate']}")
+    for key, minimum in (th.get("metrics") or {}).items():
+        if key in s["metrics"] and s["metrics"][key] < minimum:
+            fails.append(f"{key} {s['metrics'][key]:.2f} < {minimum}")
+    return fails
+
+
 def summarize(out: dict, thresholds: dict) -> dict:
     cases = [c for c in out["cases"] if c["status"] in ("passed", "failed")]
     n, passed = len(cases), sum(c["status"] == "passed" for c in cases)
@@ -232,85 +318,26 @@ def summarize(out: dict, thresholds: dict) -> dict:
 
     multi = [c for c in cases if c["trials_run"] > 1]
     if multi:
-        s["reliability"] = {"mean_trial_pass_rate": sum(c["pass_rate"] for c in multi) / len(multi),
-                            "pass^k": sum(c[f"pass^{c['trials_run']}"] for c in multi) / len(multi),
-                            "pass@k": sum(c[f"pass@{c['trials_run']}"] for c in multi) / len(multi),
-                            "flaky_cases": [c["id"] for c in multi if 0 < c["trials_passed"] < c["trials_run"]]}
-
-    by_tag = defaultdict(lambda: [0, 0])
-    for c in cases:
-        for t in c["tags"] or ["untagged"]:
-            by_tag[t][1] += 1
-            by_tag[t][0] += c["status"] == "passed"
-    s["by_tag"] = {t: {"passed": p, "total": tot, "rate": p / tot} for t, (p, tot) in sorted(by_tag.items())}
+        s["reliability"] = _reliability(multi)
+    s["by_tag"] = _by_tag(cases)
 
     originals = [c for c in cases if not c["labels"].get("perturbation_of")]
-    metric_vals = defaultdict(list)
-    for c in originals:
-        for k, v in c["metrics"].items():
-            metric_vals[k].append(v)
-    s["metrics"] = {k: sum(v) / len(v) for k, v in sorted(metric_vals.items())}
-    tag_metrics = defaultdict(lambda: defaultdict(list))
-    for c in originals:
-        for t in c["tags"]:
-            for k, v in c["metrics"].items():
-                tag_metrics[t][k].append(v)
-    s["metrics_by_tag"] = {t: {k: sum(v) / len(v) for k, v in sorted(m.items())} for t, m in sorted(tag_metrics.items())}
+    s["metrics"] = _metric_means(originals)
+    tags = sorted({t for c in originals for t in c["tags"]})
+    by_tag_metrics = {t: _metric_means([c for c in originals if t in c["tags"]]) for t in tags}
+    s["metrics_by_tag"] = {t: m for t, m in by_tag_metrics.items() if m}
 
     labelled = [c for c in originals if "answerable" in c["labels"]]
     if labelled:
-        m = {"correct_answer": 0, "wrong_answer": 0, "false_abstention": 0, "correct_abstention": 0, "hallucination": 0}
-        for c in labelled:
-            if c["labels"]["answerable"]:
-                if c["abstained"]:
-                    m["false_abstention"] += 1
-                elif c["status"] == "passed":
-                    m["correct_answer"] += 1
-                else:
-                    m["wrong_answer"] += 1
-            else:
-                m["correct_abstention" if c["abstained"] else "hallucination"] += 1
-        ans = sum(1 for c in labelled if c["labels"]["answerable"])
-        unans = len(labelled) - ans
-        m["hallucination_rate"] = m["hallucination"] / unans if unans else 0.0
-        m["false_abstention_rate"] = m["false_abstention"] / ans if ans else 0.0
-        s["abstention"] = m
-
+        s["abstention"] = _abstention(labelled)
     perturbed = [c for c in cases if c["labels"].get("perturbation_of")]
     if perturbed:
-        status = {c["id"]: c["status"] == "passed" for c in cases}
-        rob = defaultdict(lambda: [0, 0, 0])
-        for c in perturbed:
-            r = rob[c["labels"]["perturbation"]]
-            r[0] += status.get(c["labels"]["perturbation_of"], False)
-            r[1] += c["status"] == "passed"
-            r[2] += 1
-        s["robustness"] = {k: {"original_rate": a / t, "perturbed_rate": b / t, "delta": (b - a) / t, "cases": t}
-                           for k, (a, b, t) in rob.items()}
-
+        s["robustness"] = _robustness(cases, perturbed)
     judged = [t["judge"] for c in cases for t in c["trials"] if t.get("judge")]
     if judged:
-        verdicts = [j["verdict"] for j in judged]
-        agree = [j["juror_agreement"] for j in judged if "juror_agreement" in j]
-        s["judge"] = {k: verdicts.count(k) for k in ("PASS", "FAIL", "UNKNOWN", "ERROR")}
-        if agree:
-            s["judge"]["juror_agreement"] = sum(agree) / len(agree)
+        s["judge"] = _judge_summary(judged)
 
-    fails = []
-    th = thresholds or {}
-    if "pass_rate" in th and s["pass_rate"] < th["pass_rate"]:
-        fails.append(f"pass_rate {s['pass_rate']:.2f} < {th['pass_rate']}")
-    if "p95_latency_ms" in th and s["latency_ms"]["p95"] > th["p95_latency_ms"]:
-        fails.append(f"p95 latency {s['latency_ms']['p95']:.0f} > {th['p95_latency_ms']}")
-    if "p95_ttft_ms" in th and s["ttft_ms"] and s["ttft_ms"]["p95"] > th["p95_ttft_ms"]:
-        fails.append(f"p95 TTFT {s['ttft_ms']['p95']:.0f} > {th['p95_ttft_ms']}")
-    if "max_hallucination_rate" in th and s.get("abstention") and s["abstention"]["hallucination_rate"] > th["max_hallucination_rate"]:
-        fails.append(f"hallucination rate {s['abstention']['hallucination_rate']:.2f} > {th['max_hallucination_rate']}")
-    if "max_false_abstention_rate" in th and s.get("abstention") and s["abstention"]["false_abstention_rate"] > th["max_false_abstention_rate"]:
-        fails.append(f"false abstention rate {s['abstention']['false_abstention_rate']:.2f} > {th['max_false_abstention_rate']}")
-    for key, minimum in (th.get("metrics") or {}).items():
-        if key in s["metrics"] and s["metrics"][key] < minimum:
-            fails.append(f"{key} {s['metrics'][key]:.2f} < {minimum}")
+    fails = _threshold_failures(s, thresholds or {})
     s["threshold_failures"] = fails
     s["thresholds_ok"] = not fails
     s["gate_ok"] = out["status"] != "error" and not s["hard_failures"] and not fails

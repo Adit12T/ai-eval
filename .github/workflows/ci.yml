@@ -55,9 +55,54 @@ jobs:
       - name: Evaluate
         working-directory: ai-eval
         run: aieval run suites/edi-agent.yaml suites/debug-agent.yaml --no-judge --strict
+      - name: Results in the job summary
+        if: always()
+        run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ai-eval-report
+          path: ai-eval/reports/
+
+  evaluate-mcp-server:
+    # Starts the real MCP server stack (server, Keycloak, Redis) and gates on the full MCP suite:
+    # protocol, the scope matrix with real tokens, guardrails, idempotency and human approval.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ai-eval
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/spring-boot-mcp-server
+          path: spring-boot-mcp-server
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        working-directory: ai-eval
+        run: pip install -e .
+      - name: Start the MCP server stack
+        working-directory: spring-boot-mcp-server
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Evaluate
+        working-directory: ai-eval
+        env:
+          MCP_SERVER_DIR: ${{ github.workspace }}/spring-boot-mcp-server
+          AIEVAL_RUN_KEY: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: aieval run suites/mcp-server.yaml --no-judge --strict
+      - name: Results in the job summary
+        if: always()
+        run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Server logs on failure
+        if: failure()
+        working-directory: spring-boot-mcp-server
+        run: docker compose logs --no-color
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-eval-mcp-report
           path: ai-eval/reports/

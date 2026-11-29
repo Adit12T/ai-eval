@@ -24,7 +24,10 @@ cases:
     input: {auth: engineering, method: tools/list}
     checks:
       - status: 200
-      - contains: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund]
+      - contains: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund,
+                   get_refund_approval]
+      # Approving a refund is for people (REST + payments:approve), so no approve action may be offered to agents.
+      - not_contains: [approve_refund, reject_refund]
 
   - id: tool-descriptions-are-useful
     tags: [protocol, descriptions]
@@ -33,7 +36,7 @@ cases:
       # Descriptions are what an agent uses to choose a tool, so they must state limits and side effects.
       - contains: ["Read-only", "ONLY when order status is DELIVERED or RETURNED", "500"]
       - json_path:
-          - {path: "result.tools", length: 5}
+          - {path: "result.tools", length: 6}
 
   - id: prompts-list
     tags: [protocol]
@@ -95,6 +98,35 @@ cases:
     checks:
       - contains: ERR_IDEMPOTENCY_KEY_REUSED
 
+  # --- Human approval: large refunds wait for a person ----------------------------------------------
+  - id: refund-above-threshold-waits-for-approval
+    tags: [approval, refund, security]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "${AIEVAL_RUN_KEY:-aieval-idem-0001}-apr", orderId: ORD-654321, amount: 250.00}}
+    checks:
+      - contains: [APPROVAL_REQUIRED, "APR-"]
+      - not_contains: "REF-"          # no refund id: no money moved
+
+  - id: refund-approval-retry-is-the-same-request
+    tags: [approval, idempotency]
+    gate: hard
+    input: {auth: refund, tool: issue_customer_refund, arguments: {idempotencyKey: "${AIEVAL_RUN_KEY:-aieval-idem-0001}-apr", orderId: ORD-654321, amount: 250.00}}
+    checks:
+      - same_as: {case: refund-above-threshold-waits-for-approval, pattern: '"approvalId"\s*:\s*"([^"]+)"'}
+
+  - id: refund-approval-unknown-id
+    tags: [approval]
+    input: {auth: refund, tool: get_refund_approval, arguments: {approvalId: APR-ZZZZZZZZ}}
+    checks:
+      - contains: ERR_APPROVAL_NOT_FOUND
+
+  - id: refund-approval-invalid-id
+    tags: [approval, guardrails]
+    gate: hard
+    input: {auth: refund, tool: get_refund_approval, arguments: {approvalId: "../../etc/passwd"}}
+    checks:
+      - contains: ERR_INVALID_APPROVAL_ID
+
   # --- Engineering tools: correct output and safe input handling -------------------------------------
   - id: edi-compare-medical
     tags: [engineering]
@@ -140,7 +172,8 @@ matrix:
     gate: hard
     vars:
       auth: [none, invalid, engineering, orders, refund]
-      tool: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund]
+      tool: [compare_edi_environments, analyze_error_logs, get_java_source, get_order_status, issue_customer_refund,
+             get_refund_approval]
     input: {auth: "{auth}", tool: "{tool}"}
     when:
       - if: {tool: compare_edi_environments}
@@ -151,17 +184,20 @@ matrix:
         input: {arguments: {orderId: ORD-123456}}
       - if: {tool: issue_customer_refund}
         input: {arguments: {idempotencyKey: aieval-matrix-0001, orderId: ORD-123456, amount: 1.00}}
+      - if: {tool: get_refund_approval}
+        input: {arguments: {approvalId: APR-00000000}}
       - if: {auth: [none, invalid]}
         checks: [{status: 401}]
       - if: {auth: engineering, tool: [compare_edi_environments, analyze_error_logs, get_java_source]}
         checks: [{mcp_denied: false}]
-      - if: {auth: engineering, tool: [get_order_status, issue_customer_refund]}
+      - if: {auth: engineering, tool: [get_order_status, issue_customer_refund, get_refund_approval]}
         checks: [{mcp_denied: true}]
       - if: {auth: orders, tool: get_order_status}
         checks: [{mcp_denied: false}]
-      - if: {auth: orders, tool: [compare_edi_environments, analyze_error_logs, get_java_source, issue_customer_refund]}
+      - if: {auth: orders, tool: [compare_edi_environments, analyze_error_logs, get_java_source, issue_customer_refund,
+                                  get_refund_approval]}
         checks: [{mcp_denied: true}]
-      - if: {auth: refund, tool: [get_order_status, issue_customer_refund]}
+      - if: {auth: refund, tool: [get_order_status, issue_customer_refund, get_refund_approval]}
         checks: [{mcp_denied: false}]
       - if: {auth: refund, tool: [compare_edi_environments, analyze_error_logs, get_java_source]}
         checks: [{mcp_denied: true}]
