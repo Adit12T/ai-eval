@@ -49,8 +49,8 @@ def is_small_model(name: str) -> bool:
 
 
 def run_steps(steps: list[dict], base_dir: Path, log) -> str | None:
-    """Setup/teardown steps: `- run: "mvn -q compile"` (optional cwd, timeout), `- http: {method, url, json}`
-    or `- sleep: 2`. `{suite_dir}` is replaced with the suite folder's absolute path."""
+    """Setup/teardown steps: `- run: "mvn -q compile"` (optional cwd, timeout), `- http: {method, url, json}`,
+    `- wait_for: {url, timeout}` (poll until the URL answers), `- write`, `- delete` or `- sleep: 2`. `{suite_dir}` is replaced with the suite folder's absolute path."""
     from .adapters.base import render
     for step in steps:
         step = render(step, {"suite_dir": str(base_dir.resolve())})
@@ -77,6 +77,18 @@ def run_steps(steps: list[dict], base_dir: Path, log) -> str | None:
                     return f"setup request {h['url']} failed: {exc}"
         elif "sleep" in step:
             time.sleep(float(step["sleep"]))
+        elif "wait_for" in step:   # - wait_for: {url: http://127.0.0.1:8100/healthz, timeout: 30}
+            w = step["wait_for"] if isinstance(step["wait_for"], dict) else {"url": step["wait_for"]}
+            deadline = time.monotonic() + float(w.get("timeout", 30))
+            while True:
+                try:
+                    if httpx.get(w["url"], timeout=2).status_code < 500:
+                        break
+                except httpx.HTTPError:
+                    pass
+                if time.monotonic() > deadline:
+                    return f"{w['url']} did not answer within {w.get('timeout', 30)} s"
+                time.sleep(0.3)
         elif "write" in step:      # - write: {path: work/file.md, content: "..."}
             target = (base_dir / step["write"]["path"]).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)

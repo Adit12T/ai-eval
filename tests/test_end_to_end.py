@@ -158,3 +158,11 @@ def test_small_judge_model_is_flagged():
     assert is_small_model("ollama:smollm2:360m")
     assert not is_small_model("ollama:qwen2.5:7b") and not is_small_model("ollama:llama3.1:8b")
     assert not is_small_model("anthropic:claude-sonnet-4-5") and not is_small_model("openai:gpt-4.1-mini")
+
+
+def test_wait_for_step_polls_until_the_url_answers(http_server, tmp_path):
+    from aieval.runner import run_steps
+    url = http_server(lambda *a: Reply(body={"ok": True}))
+    assert run_steps([{"wait_for": {"url": url + "/healthz", "timeout": 5}}], tmp_path, lambda _m: None) is None
+    err = run_steps([{"wait_for": {"url": "http://127.0.0.1:9/healthz", "timeout": 0.5}}], tmp_path, lambda _m: None)
+    assert "did not answer within" in err

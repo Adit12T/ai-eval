@@ -4,6 +4,7 @@ from __future__ import annotations
 from .base import Adapter
 from .chat import AdiGptAdapter, LocalRagAdapter, OpenAIAdapter
 from .command import CommandAdapter
+from .http import HttpAdapter
 from .mcp import McpAdapter
 
 ADAPTERS: dict[str, type[Adapter]] = {
@@ -13,6 +14,7 @@ ADAPTERS: dict[str, type[Adapter]] = {
     "local-rag": LocalRagAdapter,  # local-rag web app (NDJSON /api/chat)
     "command": CommandAdapter,   # any CLI agent: Java, Python, Docker...
     "mcp": McpAdapter,           # MCP server over Streamable HTTP
+    "http": HttpAdapter,         # any HTTP API: status, headers, JSON, named credentials
 }
 
 

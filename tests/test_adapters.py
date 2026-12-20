@@ -178,3 +178,53 @@ def test_mcp_adapter_unknown_profile_is_reported(http_server):
     a = make_adapter({"type": "mcp", "url": http_server(h)}, Path("."))
     r = a.call({"auth": "admin", "method": "tools/list"}, {})
     assert "unknown auth profile" in r.error
+
+
+def test_http_adapter_auth_profiles_headers_and_json(http_server):
+    seen = []
+
+    def h(method, path, headers, body):
+        seen.append((method, path, headers.get("authorization"), headers.get("x-suite"), body))
+        if path == "/open":
+            return Reply(body={"id": "C-7", "items": [{"n": 1}]}, headers={"x-session": "s-42"})
+        return Reply(status=201, body="plain text, not json", ctype="text/plain")
+    url = http_server(h)
+    target = {"type": "http", "url": url, "headers": {"x-suite": "yes"}, "default_auth": "app",
+              "auth": {"app": {"bearer": "test-token"}, "lead": {"basic": "lead", "password": "pw-1"},
+                       "env": {"basic": ["ops", "AIEVAL_TEST_PW_UNSET"]}}}
+    a = make_adapter(target, Path("."))
+    first = a.call({"method": "POST", "path": "/open", "json": {"q": 1}}, {})
+    assert first.status == 200 and first.data["id"] == "C-7" and first.meta["headers"]["x-session"] == "s-42"
+    assert seen[0][:4] == ("POST", "/open", "Bearer test-token", "yes") and json.loads(seen[0][4]) == {"q": 1}
+
+    # values from an earlier case: a JSON path and a response header
+    previous = {"open": first}
+    second = a.call({"method": "POST", "path": "/cases/{{open:id}}/approve", "auth": "lead",
+                     "headers": {"x-ref": "{{open:headers.x-session}}"}, "body": "raw"}, {"previous": previous})
+    assert seen[1][1] == "/cases/C-7/approve" and seen[1][2] == "Basic bGVhZDpwdy0x" and seen[1][4] == b"raw"
+    assert second.status == 201 and second.data == {"_raw": "plain text, not json"}
+
+    # a missing reference, an unknown profile and an unset password are case errors, not crashes
+    assert "no such value" in a.call({"path": "/x/{{open:nope}}"}, {"previous": previous}).error
+    assert "unknown auth profile" in a.call({"path": "/x", "auth": "nobody"}, {}).error
+    assert "AIEVAL_TEST_PW_UNSET" in a.call({"path": "/x", "auth": "env"}, {}).error
+    assert a.call({"path": "/x", "auth": "none"}, {}).error is None and seen[-1][2] is None
+
+
+def test_http_adapter_base_url_without_path_has_no_trailing_slash(http_server):
+    paths = []
+    url = http_server(lambda m, p, h, b: paths.append(p) or Reply(body={}))
+    make_adapter({"type": "http", "url": url + "/mcp"}, Path(".")).call({"method": "POST", "json": {}}, {})
+    assert paths == ["/mcp"]
+
+
+def test_http_adapter_body_file_size_and_chunked(http_server, tmp_path):
+    seen = []
+    url = http_server(lambda m, p, h, b: seen.append((h, b)) or Reply(body={}))
+    (tmp_path / "file.x12").write_text("ISA*00~")
+    a = make_adapter({"type": "http", "url": url}, tmp_path)
+    a.call({"method": "POST", "path": "/f", "body_file": "file.x12"}, {})
+    a.call({"method": "POST", "path": "/s", "body_size": 10}, {})
+    a.call({"method": "POST", "path": "/c", "body": "abc", "chunked": True}, {})
+    assert seen[0][1] == b"ISA*00~" and seen[1][1] == b"a" * 10
+    assert "content-length" not in seen[2][0] and seen[2][0].get("transfer-encoding") == "chunked"

@@ -130,3 +130,66 @@ jobs:
         with:
           name: ai-eval-mcp-report
           path: ai-eval/reports/
+
+  evaluate-services:
+    # Each suite starts its service itself (independent fakes, test-only keys), so no stack and no secrets.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ai-eval
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/llm-gateway-otel
+          path: llm-gateway-otel
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/mcp-guard
+          path: mcp-guard
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/multi-agent-orchestrator
+          path: multi-agent-orchestrator
+      - uses: actions/checkout@v7
+        with:
+          repository: Adit12T/claims-exception-agent
+          path: claims-exception-agent
+      - uses: actions/setup-java@v6
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+          cache-dependency-path: claims-exception-agent/pom.xml
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ./ai-eval -e ./llm-gateway-otel -e ./mcp-guard -e "./multi-agent-orchestrator[mcp]"
+      - name: Evaluate
+        working-directory: ai-eval
+        env:
+          LLM_GATEWAY_SKIP_MODEL: no Ollama in CI
+        run: |
+          aieval run suites/llm-gateway.yaml suites/mcp-guard.yaml suites/orchestrator-api.yaml \
+            suites/claims-desk.yaml ../multi-agent-orchestrator/evals/orchestrator.yaml --no-judge --strict
+      - name: Results in the job summary
+        if: always()
+        run: cat ai-eval/reports/latest.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Service logs on failure
+        if: failure()
+        run: tail -n 80 ai-eval/.aieval-work/*/*.log || true
+      - name: Publish results to Supabase (main only; needs the SUPABASE_DB_URL secret)
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: ai-eval
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then echo "SUPABASE_DB_URL not set; skipping"; exit 0; fi
+          pip install -q ".[publish]" && aieval publish reports/latest.json
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-eval-services-report
+          path: ai-eval/reports/
