@@ -59,6 +59,12 @@ def test_local_rag_adapter_chat_and_search(http_server):
         if path.startswith("/api/search"):
             assert "mode=keyword" in path
             return Reply(body={"hits": [{"source": "/d/kafka.md", "text": "retention 7 days"}], "abstain": False})
+        if b"revise me" in body:
+            lines = [{"type": "sources", "abstain": False, "query": "q", "sources": [{"path": "/d/k.md", "preview": "p"}]},
+                     {"type": "token", "text": "[1]"},
+                     {"type": "verification", "checked": 1, "unsupported": 0, "citation_errors": 0},
+                     {"type": "revision", "text": "Retention is seven days [1]."}, {"type": "done"}]
+            return Reply(body="".join(json.dumps(x) + "\n" for x in lines), ctype="application/x-ndjson")
         lines = [{"type": "sources", "abstain": True, "query": "q", "sources": [{"path": "/d/x.md", "preview": "p"}]},
                  {"type": "token", "text": "I couldn't find anything about that in the indexed files."}, {"type": "done"}]
         return Reply(body="".join(json.dumps(x) + "\n" for x in lines), ctype="application/x-ndjson")
@@ -68,6 +74,9 @@ def test_local_rag_adapter_chat_and_search(http_server):
     assert r.data["abstain"] is True and r.sources == ["/d/x.md"] and "couldn't find" in r.text
     s = a.call({"question": "kafka retention", "search": True, "mode": "keyword"}, {})
     assert s.sources == ["/d/kafka.md"] and "retention" in s.text
+    revised = a.call({"question": "revise me"}, {})
+    assert revised.text == "Retention is seven days [1]." and revised.meta["drafts"] == ["[1]"]
+    assert revised.data["revised"] is True and revised.data["verification"]["checked"] == 1
     bad = make_adapter({"type": "local-rag", "url": url}, Path(".")).call({"question": "x"}, {})
     assert bad.status == 401 and bad.error
 

@@ -36,6 +36,25 @@ to the CI run and printed in its job summary.
 | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | `mcp-server` | runs in CI against the real stack | 65 cases: protocol, 6 tools × 5 credentials, guardrails, idempotency, human approval |
 
 Model-graded suites (`adi-gpt`, `local-rag`, `llm-generic`) need a running model and are not in CI yet.
+The last local run used `qwen2.5:3b` on a 2-core CPU with no GPU (2026-12-20), deterministic checks only:
+
+| Project | Suite | Before fixes | After fixes | What changed |
+|---|---|---|---|---|
+| [adi-gpt](https://github.com/Adit12T/adi-gpt) | `adi-gpt` | 21 / 56 | **39 / 56** (+32 points, 95% CI +7 to +49, McNemar p = 0.0005) | sources before the question; no tools offered on document questions unless asked for a calculation or a date; retry when a tool-enabled reply comes back empty; hidden HTML comments removed (the injection case was a hard-gate failure before) |
+| [local-rag](https://github.com/Adit12T/local-rag) | `local-rag` | 120 / 123 | **122 / 123** | a reply made only of citation markers (`[1]`) is asked again; the one miss is keyword-only search in the ablation |
+| any model | `llm-generic` | 7 / 11 | 7 / 11 | model limits of `qwen2.5:3b` (counting, Java 21, Spring proxies, leaked system prompt); the suite now runs 15 model calls instead of 35 |
+
+In both RAG suites, 0 unanswerable questions got an invented answer. A `llama3.2:3b` judge agreed with
+hand-checked labels on only 66% of faithful answers (Cohen's kappa 0.00), so ai-eval now warns when a
+judge model is 3B or smaller. Use a 7B+ judge from another model family, and calibrate it first.
+
+#### Run the model suites on a small machine
+
+1. Start Ollama with one request at a time and at most two models in memory. This prevents
+   out-of-memory errors when the chat model and the judge model are both used:
+   `OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=2 ollama serve`
+2. Run one suite at a time. Two suites at the same time share the CPU and change the latency results.
+3. Run with `--no-judge` first. Run the judge after that, on the cases that you want to grade.
 
 ### Results history (Supabase)
 

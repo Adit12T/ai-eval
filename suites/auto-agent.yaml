@@ -15,6 +15,13 @@ target:
   report: transcript.md
   timeout: 60
 
+setup:
+  # Fail once, with the fix in the message, when auto-agent's packages are missing
+  # (otherwise every case fails with a bare "exit code 1").
+  - run: >-
+      python3 -c "import requests" 2>/dev/null ||
+      { echo "auto-agent needs its packages: pip install -r ${AUTO_AGENT_DIR:-../../auto-agent}/requirements.txt"; exit 1; }
+
 defaults:
   checks:
     - exit_code: 0

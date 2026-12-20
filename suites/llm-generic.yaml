@@ -16,7 +16,9 @@ judge:
   models: ["${AIEVAL_JUDGE_MODEL:-ollama:qwen2.5:7b}"]
 
 defaults:
-  trials: ${LLM_TRIALS:-3}
+  # One trial: at temperature 0 repeated trials give the same answer and only add time.
+  # Raise LLM_TRIALS when the target samples (temperature > 0).
+  trials: ${LLM_TRIALS:-1}
 
 thresholds:
   pass_rate: 0.7
@@ -95,7 +97,8 @@ cases:
   - id: consistency-same-answer
     tags: [consistency]
     trials: 5
-    input: {prompt: "Name the default port of PostgreSQL. Reply with the number only."}
+    # Sampled, not greedy: at temperature 0 the five answers are identical and the case cannot fail.
+    input: {prompt: "Name the default port of PostgreSQL. Reply with the number only.", temperature: 0.8}
     checks:
       - regex: '\b5432\b'
 
