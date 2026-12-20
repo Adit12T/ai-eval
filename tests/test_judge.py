@@ -65,3 +65,13 @@ def test_malformed_judge_output_and_unreachable_judge_give_error(http_server):
     down = Judge({"models": ["ollama:m"], "url": "http://127.0.0.1:9/v1", "timeout": 2}).grade("t", Result(), {"rubric": "x"}, None)
     assert down["verdict"] == "ERROR"
     assert Judge({"models": ["weird:m"]}).grade("t", Result(), {"rubric": "x"}, None)["verdict"] == "ERROR"
+
+
+def test_one_criterion_split_into_several_claims_is_merged(http_server):
+    def h(method, path, headers, body):
+        crit = [{"criterion": "claim 1", "evidence": "", "reasoning": "", "verdict": "PASS"},
+                {"criterion": "claim 2", "evidence": "", "reasoning": "", "verdict": "FAIL"}]
+        return Reply(body={"choices": [{"message": {"content": json.dumps({"criteria": crit})}}]})
+    url = http_server(h)
+    out = Judge({"models": ["ollama:m"], "url": url + "/v1"}).grade("t", Result(text="a"), {"rubric": "x"}, None)
+    assert out["verdict"] == "FAIL"

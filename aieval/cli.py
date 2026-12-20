@@ -105,6 +105,46 @@ def _judged_trials(run: dict):
                     yield f"{s['suite']}/{c['id']}/{i}", c, t
 
 
+def cmd_rejudge(a) -> int:
+    """Grade the stored outputs of an earlier run with another judge, without running the agents again.
+
+    Use it to calibrate a judge (then `aieval calibrate`) or to compare judges on the same answers. A case
+    id with a `~suffix` (for example a hand-made wrong answer `port~wrong-number`) is judged with the spec
+    of the base case, so control answers can be added to a results file for calibration.
+    """
+    from .judge import Judge
+    from .result import Result
+    from .runner import _task_text
+
+    run = json.loads(Path(a.results).read_text())
+    judge = Judge({"models": a.judge, "timeout": a.timeout})
+    graded = 0
+    for s in run["suites"]:
+        suite_file = a.suite or s.get("manifest", {}).get("suite_file")
+        try:
+            suite = load_suite(suite_file)
+        except (OSError, SuiteError, TypeError) as exc:
+            print(f"skip {s['suite']}: cannot load its suite file ({exc})")
+            continue
+        cases = {c.id: c for c in suite.cases}
+        for c in s["cases"]:
+            case = cases.get(c["id"].split("~")[0])
+            if case is None or not case.judge:
+                continue
+            for t in c.get("trials", []):
+                if not t.get("result") or (a.only_errors and (t.get("judge") or {}).get("verdict") != "ERROR"):
+                    continue
+                fields = {k: v for k, v in t["result"].items() if k in Result.__dataclass_fields__}
+                t["judge"] = judge.grade(_task_text(case), Result(**fields), case.judge, case.reference)
+                graded += 1
+                print(f"  {t['judge']['verdict']:7} {s['suite']}/{c['id']}")
+        s.setdefault("manifest", {})["judge_models"] = judge.models
+    out = Path(a.out or Path(a.results).with_name(Path(a.results).stem + "-rejudged.json"))
+    out.write_text(json.dumps(run, indent=2))
+    print(f"Graded {graded} outputs with {', '.join(judge.models)}. Wrote {out}")
+    return 0 if graded else 1
+
+
 def cmd_label(a) -> int:
     """Grade judged outputs yourself (p = pass, f = fail, s = skip, q = quit). Labels go to a JSONL file."""
     run = json.loads(Path(a.results).read_text())
@@ -212,6 +252,15 @@ def main(argv: list[str] | None = None) -> int:
     lb.add_argument("results")
     lb.add_argument("--labels", default="labels.jsonl")
     lb.set_defaults(fn=cmd_label)
+
+    rj = sub.add_parser("rejudge", help="grade the stored outputs of a run with another judge")
+    rj.add_argument("results")
+    rj.add_argument("--judge", action="append", required=True, help="judge model (repeat for a jury)")
+    rj.add_argument("--suite", help="suite file, if the path in the results file no longer works")
+    rj.add_argument("--out", help="output file (default: <results>-rejudged.json)")
+    rj.add_argument("--timeout", type=float, default=180, help="seconds per judge call (CPU-only 8B: try 600)")
+    rj.add_argument("--only-errors", action="store_true", help="grade again only the outputs whose verdict was ERROR")
+    rj.set_defaults(fn=cmd_rejudge)
 
     ca = sub.add_parser("calibrate", help="measure judge agreement with your labels")
     ca.add_argument("results")

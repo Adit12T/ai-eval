@@ -47,13 +47,29 @@ The last local run used `qwen2.5:3b` on a 2-core CPU with no GPU (2026-12-20), d
 
 | Project | Suite | Before fixes | After fixes | What changed |
 |---|---|---|---|---|
-| [adi-gpt](https://github.com/Adit12T/adi-gpt) | `adi-gpt` | 21 / 56 | **39 / 56** (+32 points, 95% CI +7 to +49, McNemar p = 0.0005) | sources before the question; no tools offered on document questions unless asked for a calculation or a date; retry when a tool-enabled reply comes back empty; hidden HTML comments removed (the injection case was a hard-gate failure before) |
+| [adi-gpt](https://github.com/Adit12T/adi-gpt) | `adi-gpt` | 21 / 56 | **45 / 56** (39 with the first fixes, then 45 with missing citations added: 6 newly passing, 0 newly failing, McNemar p = 0.03) | sources before the question; no tools offered on document questions unless asked for a calculation or a date; retry when a tool-enabled reply comes back empty; hidden HTML comments removed (the injection case was a hard-gate failure before); a missing `[S#]` is added when one source states every number and most words of the paragraph |
 | [local-rag](https://github.com/Adit12T/local-rag) | `local-rag` | 120 / 123 | **122 / 123** | a reply made only of citation markers (`[1]`) is asked again; the one miss is keyword-only search in the ablation |
 | any model | `llm-generic` | 7 / 11 | 7 / 11 | model limits of `qwen2.5:3b` (counting, Java 21, Spring proxies, leaked system prompt); the suite now runs 15 model calls instead of 35 |
 
-In both RAG suites, 0 unanswerable questions got an invented answer. A `llama3.2:3b` judge agreed with
-hand-checked labels on only 66% of faithful answers (Cohen's kappa 0.00), so ai-eval now warns when a
-judge model is 3B or smaller. Use a 7B+ judge from another model family, and calibrate it first.
+In both RAG suites, 0 unanswerable questions got an invented answer.
+
+**Judge calibration.** `suites/calibration/local-rag-faithful.json` holds 40 stored local-rag answers: 20
+that a person checked as faithful and 20 copies made wrong on purpose (a number changed, or an invented
+claim added). Both judges graded the same 40 answers with `aieval rejudge` (no agent run), criterion
+`faithful`, on a 2-core CPU:
+
+| Judge | Cohen's kappa | Passes correct answers (TPR) | Fails wrong answers (TNR) | Time per answer |
+|---|---|---|---|---|
+| `llama3.2:3b` | 0.49 | 0.68 | 0.80 (4 wrong answers passed) | about 25 s |
+| `llama3.1:8b` | **0.80** | 0.80 | **1.00** | about 75 s |
+
+Use `llama3.1:8b` (or larger, from a family other than the model under test) when the judge gates a
+release, and run the same check on your own labels first. Its false failures were answers that put a
+source's words differently, and one answer whose source the judge saw only in part (the judge gets
+400-character previews). A prompt rule to "judge meaning, not wording" did not help: kappa 0.78, and it
+passed an invented claim, so it was not kept. The 8B judge sometimes gave one verdict per claim for a single
+criterion; ai-eval now merges these (any failed claim fails), where before they were errors (6 of 40).
+ai-eval warns when a judge model is 3B or smaller.
 
 #### Run the model suites on a small machine
 
@@ -166,7 +182,7 @@ aieval run suites/claims-desk.yaml      # JDK 21 + Maven: builds the jar if need
 | `GUARD_PORT`, `GUARD_UPSTREAM_PORT` | `8192`, `9192` | mcp-guard |
 | `CLAIMS_DIR`, `CLAIMS_PORT` | `../claims-exception-agent`, `8193` | claims-desk |
 | `ORCH_PORT` | `8194` | orchestrator-api |
-| `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge |
+| `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge (for qwen models under test, use another family, e.g. `ollama:llama3.1:8b`) |
 
 ## Useful commands
 
@@ -184,6 +200,7 @@ aieval run --baseline baselines/main.json        # fail only on a statistically 
 
 aieval label reports/latest.json                 # grade judged outputs yourself (p / f)
 aieval calibrate reports/latest.json             # judge vs you: Cohen's kappa, TPR, TNR
+aieval rejudge reports/latest.json --judge ollama:llama3.1:8b   # grade stored answers with another judge (no agent run)
 aieval power --rate 0.85 --drop 0.10             # how many cases you need to see a 10-point drop
 python scripts/import_golden.py ../adi-gpt/eval/golden.jsonl --target adigpt   # turn a golden file into cases
 ```
@@ -232,7 +249,7 @@ cases:
 * **Trials.** With `--trials N` each case runs N times. Hard cases must pass every trial; soft cases need a majority. The report shows pass@k (at least one success) and pass^k (all succeed), the reliability measure from τ-bench, and lists flaky cases.
 * **Error bars.** Pass rates carry a 95% Wilson interval. Baseline comparisons use the exact McNemar test on paired case results and a bootstrap interval on the change, resampled by `cluster` so related questions are not treated as independent. A drop counts as a regression only when it is statistically real (or exceeds `--tolerance`).
 * **Abstention matrix.** Cases labelled `answerable: true/false` give correct answers, wrong answers, false abstentions, correct abstentions and hallucinations, with thresholds on the two error rates.
-* **Judge.** Each criterion gets PASS / FAIL / UNKNOWN with evidence and reasoning first. UNKNOWN routes the case to human review and is never a pass. The judge sees the reference answer and the retrieved sources, runs only after the cheap checks pass, can be a jury with majority voting (ties become UNKNOWN), caches its verdicts, and warns when it is the same model as the one being tested. Promote a judge to gating only after `aieval calibrate` shows good agreement with your own labels.
+* **Judge.** Each criterion gets PASS / FAIL / UNKNOWN with evidence and reasoning first. UNKNOWN routes the case to human review and is never a pass. The judge sees the reference answer and the retrieved sources, runs only after the cheap checks pass, can be a jury with majority voting (ties become UNKNOWN), caches its verdicts, and warns when it is the same model as the one being tested. Promote a judge to gating only after `aieval calibrate` shows good agreement with your own labels. Include wrong answers in the labelled set: with PASS labels only, kappa says nothing. `aieval rejudge` grades the answers stored in a results file, so you can add hand-made wrong answers (case id `<id>~wrong`, judged with the base case's spec) and compare judges without running the agents again.
 
 ## Tests
 

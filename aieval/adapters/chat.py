@@ -98,6 +98,10 @@ class AdiGptAdapter(Adapter):
         elif kind == "sources":
             res.sources = [s.get("path") or s.get("url") or s.get("title") or "" for s in ev.get("sources", [])]
             res.meta["source_previews"] = [s.get("preview", "") for s in ev.get("sources", [])]
+        elif kind == "revision":   # the app replaced the streamed text (e.g. added missing citations)
+            res.meta.setdefault("drafts", []).append(res.text)
+            res.text = ev.get("text", "")
+            res.data = {**(res.data or {}), "revised": True}
         elif kind == "verify":
             res.meta["verify"] = ev
             res.data = {**(res.data or {}), "abstain": bool(ev.get("abstained"))}

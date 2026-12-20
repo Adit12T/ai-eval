@@ -83,6 +83,10 @@ def _parse(text: str, n: int) -> list[str]:
     data = json.loads(m.group(0))
     verdicts = [str(c.get("verdict", "UNKNOWN")).upper() for c in data.get("criteria", [])]
     verdicts = [v if v in ("PASS", "FAIL", "UNKNOWN") else "UNKNOWN" for v in verdicts]
+    if n == 1 and len(verdicts) > 1:
+        # Some judges split one criterion into one entry per claim; any failed claim fails the criterion.
+        merged = "FAIL" if "FAIL" in verdicts else ("UNKNOWN" if "UNKNOWN" in verdicts else "PASS")
+        return [merged], data.get("criteria", [])
     if len(verdicts) != n:
         raise JudgeError(f"judge returned {len(verdicts)} verdicts for {n} criteria")
     return verdicts, data.get("criteria", [])

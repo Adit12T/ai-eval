@@ -52,6 +52,15 @@ def test_adigpt_adapter_parses_sse_events_and_runs_incognito(http_server):
     assert r.meta["source_previews"] == ["port 8431"]
 
 
+def test_adigpt_adapter_takes_the_revised_text(http_server):
+    events = [{"type": "token", "text": "Port 8431."}, {"type": "revision", "text": "Port 8431 [S1]."},
+              {"type": "verify", "abstained": False, "ok": True, "auto_cited": 1}, {"type": "done", "stats": {}}]
+    url = http_server(lambda *a: Reply(body="".join(f"data: {json.dumps(e)}\n\n" for e in events),
+                                       ctype="text/event-stream"))
+    r = make_adapter({"type": "adigpt", "url": url}, Path(".")).call({"message": "port?"}, {})
+    assert r.text == "Port 8431 [S1]." and r.meta["drafts"] == ["Port 8431."] and r.data["revised"] is True
+
+
 def test_local_rag_adapter_chat_and_search(http_server):
     def h(method, path, headers, body):
         if headers.get("authorization") != "Bearer tok":
