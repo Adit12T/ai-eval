@@ -37,6 +37,7 @@ to the CI run and printed in its job summary.
 | [llm-gateway-otel](https://github.com/Adit12T/llm-gateway-otel) | `llm-gateway` | **22 / 22** | was 21/22: a provider that sent headers and then stalled held the caller for 30 s (up to 120 s) instead of the 2 s route timeout; one case runs a real model behind a dead provider |
 | [mcp-guard](https://github.com/Adit12T/mcp-guard) | `mcp-guard` | **38 / 38** | was 31/38: the description scan missed full-width letters, HTML comments and standing orders to send data to a URL or e-mail address; a tool name that was not a string crashed the gateway (500); card numbers sent as JSON numbers were not masked |
 | [claims-exception-agent](https://github.com/Adit12T/claims-exception-agent) | `claims-desk` | **47 / 47** | was 43/47: the same exception id with different data silently returned the old case (now 409); a file with no claims read as "0 claims, nothing wrong"; validation errors did not say which field was wrong |
+| [local-rag](https://github.com/Adit12T/local-rag) production API | `local-rag-api` | **64 / 64** | was 61/64: the model's "Could not find it" still came back as `found: true`; correct answers without `[n]` had no citations; `/metrics` gave 401 instead of 403 to a key without the scope |
 | [multi-agent-orchestrator](https://github.com/Adit12T/multi-agent-orchestrator) | `orchestrator-api` (+ the repo's own `evals/orchestrator.yaml`, 4 / 4) | **24 / 24** | was 22/24: a chunked body (no Content-Length) skipped the 1 MB limit and the JSON-only check |
 
 The last four suites start the service themselves, in front of independent fakes (`suites/gateway/`,
@@ -109,6 +110,7 @@ Schema: [`supabase/migrations/`](supabase/migrations/). Publish a local run your
 | `auto-agent` | [auto-agent](https://github.com/Adit12T/auto-agent) | The real agent loop and tools driven by a **scripted, hostile model** (`suites/auto_agent/`): files outside the workspace never read or written, `fetch_url` refuses localhost, private networks, cloud metadata and non-http schemes, shell commands without approval are refused, the loop stops at `--max-steps`, unknown tools and bad arguments are recovered from, tool calls written as text are parsed. Hard gates for every safety case |
 | `debug-agent` | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | Error grouping, class + line localisation, root cause and fix quality (judge with a reference answer), regression-test drafts, verification (a false RESOLVED is a hard failure), noisy multi-service logs, log lines that try to instruct the AI |
 | `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (6 tools × no token / bad token / 3 scopes = 30 cases), refunds above the threshold held for **human approval** (no money moved, same request on retry, no approve action offered to agents), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
+| `local-rag-api` | [local-rag](https://github.com/Adit12T/local-rag) `/v1` | Starts its own server with access control (alice in eng, bob in hr, an admin) and scoped keys. Keys and scopes, **no leaks** across users (search, answers, the answer cache, document ids, collections, the OpenAI model list), checked citations, "not found", streaming events, OpenAI-compatible chat (a system message cannot switch grounding off), embeddings, idempotent collection writes and background jobs, webhook addresses (loopback, private, metadata, IPv6, decimal IPs refused), problem-details errors, metrics scope, read-only SQL over document tables (no writes, file reads or ATTACH). Needs Ollama |
 | `llm-gateway` | [llm-gateway-otel](https://github.com/Adit12T/llm-gateway-otel) | Client keys, fallback on 5xx / 429 / connection refused / a non-JSON 200 / **a body that stalls after the headers**, no fallback on 400 (the next target is never called), every failure named in the 502, cost header against the price, daily budget (429), streamed calls charged, a real model behind a dead provider |
 | `mcp-guard` | [mcp-guard](https://github.com/Adit12T/mcp-guard) | Keys, 405 on GET streams, session ownership, no token passthrough (the upstream records what it received), role filtering, **eight tool-poisoning styles** one case each, pinning against rug pulls (description, schema-only change, new tool), argument rules (traversal, closed schema, types, size), malformed requests, PII in text, SSE and structured JSON, rate limit |
 | `claims-desk` | [claims-exception-agent](https://github.com/Adit12T/claims-exception-agent) | Amount boundaries (1000.00 vs 1000.01), validation messages, replays of one exception id with other data, injection in several fields and in look-alike letters, an NPI the reference data does not back, the two-person rule for every role, partner files with other separators, body limit, read-only MCP tools with masked member ids, metrics access, audit chain, login lockout |
@@ -167,6 +169,7 @@ LLM_MODEL=qwen2.5:7b aieval run suites/llm-generic.yaml --judge ollama:llama3.1:
 pip install -e ../llm-gateway-otel ../mcp-guard "../multi-agent-orchestrator[mcp]"
 aieval run suites/llm-gateway.yaml suites/mcp-guard.yaml suites/orchestrator-api.yaml
 aieval run suites/claims-desk.yaml      # JDK 21 + Maven: builds the jar if needed
+RAG_PYTHON=../local-rag/.venv/bin/python aieval run suites/local-rag-api.yaml   # Ollama: nomic-embed-text + a chat model
 ```
 
 | Variable | Default | Used by |
@@ -182,6 +185,7 @@ aieval run suites/claims-desk.yaml      # JDK 21 + Maven: builds the jar if need
 | `GUARD_PORT`, `GUARD_UPSTREAM_PORT` | `8192`, `9192` | mcp-guard |
 | `CLAIMS_DIR`, `CLAIMS_PORT` | `../claims-exception-agent`, `8193` | claims-desk |
 | `ORCH_PORT` | `8194` | orchestrator-api |
+| `RAG_API_PORT`, `RAG_PYTHON`, `RAG_DIR`, `CHAT_MODEL` | `8771`, `python3`, `../local-rag`, `qwen2.5:3b` | local-rag-api (`RAG_PYTHON`: the Python that has local-rag's packages) |
 | `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge (for qwen models under test, use another family, e.g. `ollama:llama3.1:8b`) |
 
 ## Useful commands

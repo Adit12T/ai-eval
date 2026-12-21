@@ -271,3 +271,15 @@ def test_a_stream_that_never_ends_is_cut_at_the_timeout(tmp_path):
         assert "no complete answer within 1 s" in r.error and r.text.startswith("again")
     finally:
         srv.shutdown()
+
+
+def test_http_adapter_reads_a_key_the_setup_saved(http_server, tmp_path):
+    seen = []
+    url = http_server(lambda m, p, h, b: seen.append(h.get("authorization")) or Reply(body={}))
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "alice").write_text("lrag_test_value\n")
+    a = make_adapter({"type": "http", "url": url, "auth": {"alice": {"bearer_file": "keys/alice"},
+                                                           "gone": {"bearer_file": "keys/missing"}}}, tmp_path)
+    a.call({"path": "/x", "auth": "alice"}, {})
+    assert seen == ["Bearer lrag_test_value"]
+    assert "has no token" in a.call({"path": "/x", "auth": "gone"}, {}).error
