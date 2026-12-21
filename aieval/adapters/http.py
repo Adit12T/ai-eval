@@ -5,6 +5,7 @@ Target keys:
   auth:     named credentials, used by a case's `auth:` input:
               lead:   {basic: [lead, LEAD_PASSWORD_ENV]}     user name, and the environment variable with the password
               test:   {basic: tester, password: local-only}  a literal password, for an app the suite starts itself
+              made:   {bearer_file: ../.aieval-work/x/key}   a key that the suite's setup created (relative to the suite)
               agent:  {bearer_env: AGENT_KEY}                 or {bearer: literal-test-key}
             `none` (no Authorization header) is always available.
   default_auth: profile used when a case does not name one (default: none)
@@ -86,6 +87,9 @@ class HttpAdapter(Adapter):
             token = base64.b64encode(f"{user}:{password}".encode()).decode()
             return {"Authorization": f"Basic {token}"}
         token = spec.get("bearer") or os.environ.get(spec.get("bearer_env", ""), "")
+        if not token and spec.get("bearer_file"):   # a key the suite's setup created and saved
+            path = self.base_dir / spec["bearer_file"]
+            token = path.read_text().strip() if path.is_file() else ""
         if not token:
             raise ValueError(f"auth profile '{profile}' has no token")
         return {"Authorization": f"Bearer {token}"}
