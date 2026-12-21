@@ -135,3 +135,26 @@ def test_validate_and_list_commands(tmp_path, capsys):
     assert main(["validate", str(tmp_path / "s.yaml")]) == 1
     assert main(["list", "suites/*.yaml"]) == 0
     assert main(["power", "--rate", "0.9", "--drop", "0.1"]) == 0
+
+
+def test_setup_failure_shows_the_steps_own_message(tmp_path, capsys):
+    (tmp_path / "s.yaml").write_text(textwrap.dedent("""
+        name: needs-deps
+        target: {type: command, cwd: ., command: ["true"]}
+        setup:
+          - run: 'echo "install the agent packages first: pip install -r requirements.txt"; exit 1'
+        cases: [{id: a, input: {}, checks: [{exit_code: 0}]}]
+    """))
+    assert run(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "setup failed" in out and "install the agent packages first" in out
+    s = json.loads((tmp_path / "reports" / "latest.json").read_text())["suites"][0]
+    assert s["status"] == "error" and s["cases"] == []          # one clear error, not N failed cases
+
+
+def test_small_judge_model_is_flagged():
+    from aieval.runner import is_small_model
+    assert is_small_model("ollama:llama3.2:3b") and is_small_model("ollama:qwen2.5:1.5b")
+    assert is_small_model("ollama:smollm2:360m")
+    assert not is_small_model("ollama:qwen2.5:7b") and not is_small_model("ollama:llama3.1:8b")
+    assert not is_small_model("anthropic:claude-sonnet-4-5") and not is_small_model("openai:gpt-4.1-mini")

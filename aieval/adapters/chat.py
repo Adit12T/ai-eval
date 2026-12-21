@@ -150,6 +150,15 @@ class LocalRagAdapter(Adapter):
                         if res.ttft_ms is None:
                             res.ttft_ms = (time.perf_counter() - t0) * 1000
                         res.text += ev.get("text", "")
+                    elif ev["type"] == "revision":
+                        # local-rag replaced the streamed answer (verification rewrite or retry):
+                        # grade what the user ends up seeing, keep the first draft for the report.
+                        res.meta.setdefault("drafts", []).append(res.text)
+                        res.text = ev.get("text", "")
+                        res.data["revised"] = True
+                    elif ev["type"] == "verification":
+                        res.data["verification"] = {k: ev.get(k) for k in ("checked", "unsupported",
+                                                                             "citation_errors")}
                     elif ev["type"] == "error":
                         res.error = ev.get("text", "error event")
         except (httpx.HTTPError, json.JSONDecodeError, KeyError) as exc:

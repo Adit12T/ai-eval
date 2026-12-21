@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import shlex
 import subprocess
 import time
@@ -35,6 +36,16 @@ def _git_sha(path: Path) -> str | None:
         return p.stdout.strip() or None if p.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+
+_SIZE = re.compile(r"[:\-_](\d+(?:\.\d+)?)([bm])\b", re.I)
+
+
+def is_small_model(name: str) -> bool:
+    """True for judge models of about 3B parameters or fewer (from the tag, e.g. ollama:llama3.2:3b)."""
+    m = _SIZE.search(name or "")
+    return bool(m) and (m.group(2).lower() == "m" or float(m.group(1)) <= 4)
 
 
 def run_steps(steps: list[dict], base_dir: Path, log) -> str | None:
@@ -112,11 +123,17 @@ class Runner:
         if judge and suite.target.get("model") and any(suite.target["model"] in m for m in judge.models):
             out["warnings"].append("Judge model is the same as the model under test: expect self-preference bias. "
                                    "Use a judge from a different model family.")
+        small = [m for m in (judge.models if judge else []) if is_small_model(m)]
+        if small:
+            out["warnings"].append(
+                f"Small judge model ({', '.join(small)}): a 3B judge failed 1 in 3 answers a person had "
+                "checked as correct. Calibrate it (aieval label / calibrate) before trusting its verdicts.")
 
         err = run_steps(suite.setup, suite.base_dir, self.log)
         if err:
             out.update(status="error", reason=err)
-            self.log(f"  ✗ setup failed: {err.splitlines()[0]}")
+            lines = [x for x in err.splitlines() if x.strip()]
+            self.log(f"  ✗ setup failed: {lines[0]}" + (f"\n    {lines[-1]}" if len(lines) > 1 else ""))
             return self._finish(out, suite)
         adapter = make_adapter(suite.target, suite.base_dir)
         reason = adapter.health()
