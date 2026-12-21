@@ -1,0 +1,40 @@
+{"key": "local-rag/when-is-the-production-change-freeze/0", "label": "PASS"}
+{"key": "local-rag/when-is-the-production-change-freeze~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/what-is-the-capacity-and-refill-rate-of-the-toke/0", "label": "PASS"}
+{"key": "local-rag/what-is-the-capacity-and-refill-rate-of-the-toke~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/which-port-does-the-orion-billing-service-listen~typo/0", "label": "PASS"}
+{"key": "local-rag/which-port-does-the-orion-billing-service-listen~typo~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews~noise/0", "label": "PASS"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews~noise~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-happens-to-an-invoice-after-the-last-retry/0", "label": "PASS"}
+{"key": "local-rag/what-happens-to-an-invoice-after-the-last-retry~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-is-the-name-of-the-internal-edi-comparison/0", "label": "PASS"}
+{"key": "local-rag/what-is-the-name-of-the-internal-edi-comparison~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-command-rolls-back-a-release/0", "label": "PASS"}
+{"key": "local-rag/what-command-rolls-back-a-release~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews/0", "label": "PASS"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-is-the-name-of-the-internal-edi-comparison~noise/0", "label": "PASS"}
+{"key": "local-rag/what-is-the-name-of-the-internal-edi-comparison~noise~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/which-port-does-the-orion-billing-service-listen/0", "label": "PASS"}
+{"key": "local-rag/which-port-does-the-orion-billing-service-listen~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/when-does-the-on-call-rotation-change/0", "label": "PASS"}
+{"key": "local-rag/when-does-the-on-call-rotation-change~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/who-has-to-sign-off-a-production-release/0", "label": "PASS"}
+{"key": "local-rag/who-has-to-sign-off-a-production-release~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/how-long-was-the-billing-outage/0", "label": "PASS"}
+{"key": "local-rag/how-long-was-the-billing-outage~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/what-does-tryacquire-return-when-no-token-is-ava/0", "label": "PASS"}
+{"key": "local-rag/what-does-tryacquire-return-when-no-token-is-ava~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/which-header-carries-the-trace-id/0", "label": "PASS"}
+{"key": "local-rag/which-header-carries-the-trace-id~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-command-rolls-back-a-release~noise/0", "label": "PASS"}
+{"key": "local-rag/what-command-rolls-back-a-release~noise~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-was-the-hikaricp-pool-size-changed-to-after/0", "label": "PASS"}
+{"key": "local-rag/what-was-the-hikaricp-pool-size-changed-to-after~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews~typo/0", "label": "PASS"}
+{"key": "local-rag/which-topics-are-my-weak-areas-for-interviews~typo~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}
+{"key": "local-rag/what-is-the-default-and-maximum-page-size-for-li/0", "label": "PASS"}
+{"key": "local-rag/what-is-the-default-and-maximum-page-size-for-li~wrong-number/0", "label": "FAIL", "critique": "control: numbers changed"}
+{"key": "local-rag/on-which-cluster-do-we-do-blue-green-releases/0", "label": "PASS"}
+{"key": "local-rag/on-which-cluster-do-we-do-blue-green-releases~wrong-claim/0", "label": "FAIL", "critique": "control: invented claim appended"}

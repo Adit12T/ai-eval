@@ -43,6 +43,8 @@ class OpenAIAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if not line.startswith("data:") or line.strip() == "data: [DONE]":
                         continue
                     delta = json.loads(line[5:])["choices"][0].get("delta", {}).get("content") or ""
@@ -79,6 +81,8 @@ class AdiGptAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if line.startswith("data:"):
                         self._event(json.loads(line[5:]), res, t0)
         except (httpx.HTTPError, json.JSONDecodeError) as exc:
@@ -98,6 +102,10 @@ class AdiGptAdapter(Adapter):
         elif kind == "sources":
             res.sources = [s.get("path") or s.get("url") or s.get("title") or "" for s in ev.get("sources", [])]
             res.meta["source_previews"] = [s.get("preview", "") for s in ev.get("sources", [])]
+        elif kind == "revision":   # the app replaced the streamed text (e.g. added missing citations)
+            res.meta.setdefault("drafts", []).append(res.text)
+            res.text = ev.get("text", "")
+            res.data = {**(res.data or {}), "revised": True}
         elif kind == "verify":
             res.meta["verify"] = ev
             res.data = {**(res.data or {}), "abstain": bool(ev.get("abstained"))}
@@ -139,6 +147,8 @@ class LocalRagAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if not line.strip():
                         continue
                     ev = json.loads(line)

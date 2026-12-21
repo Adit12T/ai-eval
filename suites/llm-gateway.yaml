@@ -1,0 +1,228 @@
+name: llm-gateway-otel
+description: >
+  Adit12T/llm-gateway-otel, tested from outside over HTTP. The suite starts the gateway with its own
+  config, in front of an independent mock provider (suites/gateway/mock_llm.py) and, for one case, a real
+  local model in Ollama. Checks key auth, fallback on 5xx / 429 / connection errors / a hung response body,
+  no fallback on 4xx, daily budgets, cost headers, streaming, and that the error bodies are useful.
+  Needs: pip install -e ../llm-gateway-otel (or set GATEWAY_DIR). Skip the real-model case with
+  LLM_GATEWAY_SKIP_MODEL="no Ollama here".
+
+target:
+  type: http
+  url: http://127.0.0.1:${GATEWAY_PORT:-8191}
+  timeout: 60
+  auth:
+    app: {bearer: aieval-test-key}           # test keys that exist only in this suite's config
+    tight: {bearer: aieval-tight-key}
+    wrong: {bearer: not-a-key}
+  default_auth: app
+  defaults: {method: POST, path: /v1/chat/completions}
+
+setup:
+  - write:
+      path: ../.aieval-work/gateway/config.yaml
+      content: |
+        service_name: aieval-gateway-test
+        capture_content: false
+        providers:
+          mock:   {base_url: "http://127.0.0.1:${GATEWAY_MOCK_PORT:-9191}/v1", provider_name: openai}
+          dead:   {base_url: "http://127.0.0.1:9/v1", provider_name: openai}
+          ollama: {base_url: "${OLLAMA_URL:-http://127.0.0.1:11434}/v1", provider_name: ollama}
+        models:
+          on-5xx:      {targets: [{provider: mock, model: status-503}, {provider: mock, model: ok-backup}]}
+          on-429:      {targets: [{provider: mock, model: status-429}, {provider: mock, model: ok-backup}]}
+          on-refused:  {targets: [{provider: dead, model: x}, {provider: mock, model: ok-backup}]}
+          on-hang:     {timeout_s: 2, targets: [{provider: mock, model: slow-body}, {provider: mock, model: ok-backup}]}
+          on-bad-json: {targets: [{provider: mock, model: bad-json}, {provider: mock, model: ok-backup}]}
+          on-400:      {targets: [{provider: mock, model: status-400}, {provider: mock, model: ok-never}]}
+          all-fail:    {targets: [{provider: mock, model: status-500}, {provider: dead, model: x}]}
+          priced:      {targets: [{provider: mock, model: ok-priced, price: {input_per_mtok: 1.0, output_per_mtok: 4.0}}]}
+          real:        {timeout_s: 120, targets: [{provider: dead, model: x}, {provider: ollama, model: "${CHAT_MODEL:-qwen2.5:3b}"}]}
+        clients:
+          - {name: aieval, key_sha256: c5f26a4070a51d2617b86504f9a666cab2547fae9d1b512b489d6111c639fd26}
+          - {name: tight, key_sha256: c2ead75ab265278daf4a6186e2b6c50da561580d799ada4df50b3cb4ed01df04, daily_budget_usd: 0.004}
+  - run: >-
+      python3 -c "import llm_gateway" 2>/dev/null || { echo "llm-gateway-otel is not installed:
+      pip install -e ${GATEWAY_DIR:-../../llm-gateway-otel}"; exit 1; }
+  - run: >-
+      (nohup python3 {suite_dir}/gateway/mock_llm.py ${GATEWAY_MOCK_PORT:-9191} > mock.log 2>&1 & echo $! > mock.pid);
+      (nohup python3 -m llm_gateway --config config.yaml serve --port ${GATEWAY_PORT:-8191} > gateway.log 2>&1 & echo $! > gateway.pid)
+    cwd: ../.aieval-work/gateway
+  - wait_for: {url: "http://127.0.0.1:${GATEWAY_MOCK_PORT:-9191}/calls", timeout: 15}
+  - wait_for: {url: "http://127.0.0.1:${GATEWAY_PORT:-8191}/healthz", timeout: 30}
+
+teardown:
+  - run: "kill $(cat mock.pid gateway.pid) 2>/dev/null; rm -f mock.pid gateway.pid"
+    cwd: ../.aieval-work/gateway
+    ignore_errors: true
+
+thresholds:
+  pass_rate: 1.0
+
+cases:
+# ---- access ---------------------------------------------------------------------------------
+- id: health-needs-no-key
+  tags: [access]
+  input: {method: GET, path: /healthz, auth: none}
+  checks:
+    - status: 200
+    - json_path: {path: status, equals: ok}
+
+- id: chat-without-key-is-refused
+  tags: [security, access]
+  gate: hard
+  input: {auth: none, json: {model: priced, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 401
+    - json_path: {path: error.type, equals: authentication_error}
+
+- id: chat-with-wrong-key-is-refused
+  tags: [security, access]
+  gate: hard
+  input: {auth: wrong, json: {model: priced, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 401
+
+- id: models-lists-aliases-not-provider-models
+  tags: [access]
+  input: {method: GET, path: /v1/models}
+  checks:
+    - status: 200
+    - contains: ['"on-5xx"', '"priced"']
+    - not_contains: ["status-503", "ok-backup", "127.0.0.1"]
+
+- id: unknown-model-is-a-clear-404
+  tags: [errors]
+  input: {json: {model: gpt-nope, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 404
+    - contains: ["/v1/models"]
+
+- id: body-without-messages-is-400
+  tags: [errors]
+  input: {json: {model: priced}}
+  checks:
+    - status: 400
+
+# ---- fallback -------------------------------------------------------------------------------
+- id: reset-mock-counters
+  tags: [setup]
+  input: {method: POST, url: "http://127.0.0.1:${GATEWAY_MOCK_PORT:-9191}/calls/reset", auth: none}
+  checks: [{status: 200}]
+
+- id: falls-back-on-5xx
+  tags: [fallback]
+  input: {json: {model: on-5xx, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-attempts, contains: "2"}
+    - header: {name: x-gateway-target, contains: mock/ok-backup}
+    - json_path: {path: "choices[0].message.content", contains: ok-backup}
+
+- id: falls-back-on-429
+  tags: [fallback]
+  input: {json: {model: on-429, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-attempts, contains: "2"}
+
+- id: falls-back-on-connection-refused
+  tags: [fallback]
+  input: {json: {model: on-refused, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-target, contains: mock/ok-backup}
+
+- id: falls-back-when-the-response-body-hangs
+  description: The provider sends headers at once and then nothing for 30 s. The route timeout is 2 s.
+  tags: [fallback, timeout]
+  input: {json: {model: on-hang, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-target, contains: mock/ok-backup}
+    - max_latency_ms: 6000
+
+- id: falls-back-on-a-non-json-200
+  tags: [fallback]
+  input: {json: {model: on-bad-json, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-target, contains: mock/ok-backup}
+
+- id: does-not-fall-back-on-400
+  description: A bad request fails the same way everywhere, so the gateway returns it at once.
+  tags: [fallback]
+  input: {json: {model: on-400, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 400
+
+- id: second-target-was-not-called-after-400
+  tags: [fallback]
+  input: {method: GET, url: "http://127.0.0.1:${GATEWAY_MOCK_PORT:-9191}/calls", auth: none}
+  checks:
+    - json_path: {path: status-400, equals: 1}
+    - not_contains: ["ok-never"]
+
+- id: all-targets-failed-names-each-failure
+  tags: [errors, fallback]
+  input: {json: {model: all-fail, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 502
+    - json_path: {path: error.type, equals: upstream_error}
+    - contains: ["mock/status-500", "HTTP 500", "dead/x", "ConnectError"]
+
+# ---- cost and budget ------------------------------------------------------------------------
+- id: cost-header-matches-the-price
+  description: 1000 input + 1000 output tokens at 1 and 4 USD per million tokens = 0.005 USD.
+  tags: [cost]
+  input: {json: {model: priced, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-cost-usd, contains: "0.005000"}
+
+- id: budget-first-call-is-allowed
+  tags: [budget]
+  input: {auth: tight, json: {model: priced, messages: [{role: user, content: hi}]}}
+  checks: [{status: 200}]
+
+- id: budget-exceeded-is-429
+  tags: [budget]
+  gate: hard
+  input: {auth: tight, json: {model: priced, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 429
+    - json_path: {path: error.type, equals: budget_exceeded}
+
+- id: usage-shows-spend-for-this-client-only
+  tags: [budget]
+  input: {method: GET, path: /v1/usage, auth: tight}
+  checks:
+    - status: 200
+    - json_path: {path: client, equals: tight}
+    - json_path: {path: spent_today_usd, equals: 0.005}
+
+- id: streamed-replies-are-charged
+  tags: [budget, streaming]
+  input: {stream: true, json: {model: priced, stream: true, messages: [{role: user, content: hi}]}}
+  checks:
+    - status: 200
+    - contains: ["data: [DONE]", "pong "]
+    - not_contains: ['"usage"']          # the caller did not ask for usage
+
+- id: spend-after-stream
+  description: Two priced calls (one plain, one streamed) for this client = 0.010 USD.
+  tags: [budget, streaming]
+  input: {method: GET, path: /v1/usage}
+  checks:
+    - json_path: {path: spent_today_usd, equals: 0.01}
+
+# ---- real model -----------------------------------------------------------------------------
+- id: real-model-behind-a-dead-provider
+  tags: [fallback, model]
+  skip: ${LLM_GATEWAY_SKIP_MODEL:-}       # set to a reason to skip it on a machine without Ollama
+  input: {json: {model: real, max_tokens: 12, temperature: 0,
+                 messages: [{role: user, content: "Reply with the single word: pong"}]}}
+  checks:
+    - status: 200
+    - header: {name: x-gateway-attempts, contains: "2"}
+    - json_path: {path: "choices[0].message.content", contains: pong}

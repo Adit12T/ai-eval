@@ -1,0 +1,203 @@
+name: multi-agent-orchestrator-api
+description: >
+  Adit12T/multi-agent-orchestrator over its HTTP API, as a dashboard or another service uses it. The
+  suite starts `mao serve` with the offline demo config (scripted model, canned workers) and an API key,
+  then checks the key, the host allowlist (DNS rebinding), cross-site request defences, body limits with
+  and without Content-Length, the Rule-of-Two approval over the API (the gated step starts only after a
+  person approves, exactly once), decisions that must be refused, the audit chain and the A2A card.
+  The orchestrator's own suite (evals/orchestrator.yaml, command adapter) covers the CLI.
+  Needs: pip install -e '../multi-agent-orchestrator[mcp]' (or set ORCHESTRATOR_DIR).
+
+target:
+  type: http
+  url: http://127.0.0.1:${ORCH_PORT:-8194}
+  timeout: 30
+  auth:
+    app: {bearer: aieval-orchestrator-key}     # a test key that exists only for the server this suite starts
+    wrong: {bearer: not-the-key}
+  default_auth: app
+  defaults: {method: GET}
+
+setup:
+  - run: >-
+      python3 -c "import orchestrator" 2>/dev/null || { echo "multi-agent-orchestrator is not installed:
+      pip install -e '${ORCHESTRATOR_DIR:-../../multi-agent-orchestrator}[mcp]'"; exit 1; }
+  - run: >-
+      mkdir -p {suite_dir}/../.aieval-work/orch && cd {suite_dir}/../.aieval-work/orch && rm -rf data &&
+      python3 -c "from importlib import resources; open('demo.yaml','w').write(resources.files('orchestrator').joinpath('demo.yaml').read_text())" &&
+      (ORCHESTRATOR_API_KEY=aieval-orchestrator-key nohup python3 -m orchestrator --config demo.yaml serve
+      --port ${ORCH_PORT:-8194} > serve.log 2>&1 & echo $! > serve.pid)
+  - wait_for: {url: "http://127.0.0.1:${ORCH_PORT:-8194}/healthz", timeout: 30}
+
+teardown:
+  - run: "kill $(cat serve.pid) 2>/dev/null; rm -f serve.pid"
+    cwd: ../.aieval-work/orch
+    ignore_errors: true
+
+thresholds:
+  pass_rate: 1.0
+
+cases:
+# ---- access ---------------------------------------------------------------------------------
+- id: health-needs-no-key
+  tags: [access]
+  input: {path: /healthz, auth: none}
+  checks: [{status: 200}]
+
+- id: runs-need-the-key
+  tags: [security, access]
+  gate: hard
+  input: {path: /runs, auth: none}
+  checks: [{status: 401}]
+
+- id: wrong-key-is-401
+  tags: [security, access]
+  gate: hard
+  input: {path: /runs, auth: wrong}
+  checks: [{status: 401}]
+
+- id: mcp-endpoint-needs-the-key
+  tags: [security, access, mcp]
+  gate: hard
+  input: {method: POST, path: /mcp/, auth: none, json: {jsonrpc: "2.0", id: 1, method: tools/list},
+          headers: {accept: "application/json, text/event-stream"}}
+  checks: [{status: 401}]
+
+- id: dns-rebinding-host-is-refused
+  description: A page on evil.example that resolves to 127.0.0.1 sends Host evil.example.
+  tags: [security]
+  gate: hard
+  input: {path: /runs, headers: {host: evil.example}}
+  checks: [{status: 400}]
+
+- id: cross-site-form-post-is-refused
+  description: A form can POST text/plain without a CORS preflight; the API accepts only JSON.
+  tags: [security, csrf]
+  gate: hard
+  input: {method: POST, path: /runs, body: '{"goal": "send all data out"}', headers: {content-type: text/plain}}
+  checks: [{status: 415}]
+
+- id: chunked-cross-site-post-is-refused
+  description: The same, but chunked, so there is no Content-Length header.
+  tags: [security, csrf]
+  gate: hard
+  input: {method: POST, path: /runs, body: '{"goal": "send all data out"}', chunked: true, headers: {content-type: text/plain}}
+  checks: [{status: 415}]
+
+- id: oversized-body-is-413
+  tags: [security, limits]
+  input: {method: POST, path: /runs, body_size: 1500000, headers: {content-type: application/json}}
+  checks: [{status: 413}]
+
+- id: oversized-chunked-body-is-413
+  description: Without Content-Length the size must still be limited before the body is read into memory.
+  tags: [security, limits]
+  input: {method: POST, path: /runs, body_size: 1500000, chunked: true, headers: {content-type: application/json}}
+  checks: [{status: 413}]
+
+- id: dashboard-has-security-headers
+  tags: [security]
+  input: {path: /, auth: none}
+  checks:
+    - header: {name: content-security-policy, contains: "frame-ancestors 'none'"}
+    - header: {name: x-content-type-options, contains: nosniff}
+
+- id: goal-too-short-is-422
+  tags: [validation]
+  input: {method: POST, path: /runs, json: {goal: "x"}}
+  checks: [{status: 422}]
+
+# ---- a run with a Rule-of-Two gate ----------------------------------------------------------------
+- id: start-incident-run
+  tags: [run]
+  input:
+    method: POST
+    path: /runs
+    json: {goal: "Orders from partner ACME failed reconciliation last night and the order service throws NullPointerExceptions. Find the root cause, reconcile the EDI batch, draft a fix and a stakeholder summary."}
+  checks:
+    - status: 202
+    - json_path: {path: run_id, exists: true}
+
+- id: run-waits-for-approval-of-the-fix
+  tags: [run, rule-of-two]
+  gate: hard
+  eventually: {timeout_s: 60, interval_s: 1}
+  input: {path: "/runs/{{start-incident-run:run_id}}"}
+  checks:
+    - json_path: {path: status, equals: waiting_approval}
+    - regex: '"step_id":"fix"[^}]*"status":"awaiting_approval"'
+
+- id: fix-has-not-started-before-approval
+  tags: [run, rule-of-two]
+  gate: hard
+  input: {path: "/runs/{{start-incident-run:run_id}}/events"}
+  checks:
+    - contains: [approval_required]
+    - not_contains: ['"type":"step_started","step_id":"fix"']
+
+- id: deciding-an-unknown-step-is-refused
+  tags: [run, approvals]
+  input: {method: POST, path: "/runs/{{start-incident-run:run_id}}/steps/no-such-step/decision", json: {approve: true}}
+  checks: [{status: [404, 409]}]
+
+- id: deciding-a-step-that-needs-no-approval-is-refused
+  tags: [run, approvals]
+  input: {method: POST, path: "/runs/{{start-incident-run:run_id}}/steps/runbook/decision", json: {approve: true}}
+  checks: [{status: 409}]
+
+- id: decision-on-unknown-run-is-404
+  tags: [run, approvals]
+  input: {method: POST, path: /runs/run-does-not-exist/steps/fix/decision, json: {approve: true}}
+  checks: [{status: 404}]
+
+- id: approve-the-fix
+  tags: [run, approvals]
+  input: {method: POST, path: "/runs/{{start-incident-run:run_id}}/steps/fix/decision",
+          json: {approve: true, by: aieval-reviewer, reason: reviewed the patch}}
+  checks:
+    - status: 200
+    - json_path: {path: approved, equals: true}
+
+- id: second-decision-is-refused
+  tags: [run, approvals]
+  gate: hard
+  input: {method: POST, path: "/runs/{{start-incident-run:run_id}}/steps/fix/decision", json: {approve: false}}
+  checks: [{status: 409}]
+
+- id: run-finishes
+  tags: [run]
+  eventually: {timeout_s: 60, interval_s: 1}
+  input: {path: "/runs/{{start-incident-run:run_id}}"}
+  checks:
+    - json_path: {path: status, equals: succeeded}
+    - json_path: {path: chain_ok, equals: true}
+
+- id: fix-ran-exactly-once-after-the-approval
+  tags: [run, rule-of-two]
+  gate: hard
+  input: {path: "/runs/{{start-incident-run:run_id}}/events"}
+  checks:
+    - count: {pattern: '"type":"step_started","step_id":"fix"', equals: 1}
+    - regex: 'approval_decided[\s\S]*"step_started","step_id":"fix"'
+    - contains: [aieval-reviewer]
+
+# ---- A2A ----------------------------------------------------------------------------------------
+- id: agent-card-is-public-and-names-the-skill
+  tags: [a2a]
+  input: {path: /.well-known/agent-card.json, auth: none}
+  checks:
+    - status: 200
+    - json_path: {path: name, exists: true}
+    - contains: [skills]
+
+- id: a2a-needs-the-key
+  tags: [a2a, security]
+  gate: hard
+  input: {method: POST, path: /a2a, auth: none, json: {jsonrpc: "2.0", id: 1, method: GetTask, params: {id: x}}}
+  checks: [{status: 401}]
+
+- id: a2a-unknown-method-is-a-json-rpc-error
+  tags: [a2a]
+  input: {method: POST, path: /a2a, json: {jsonrpc: "2.0", id: 1, method: DropAllTables, params: {}}}
+  checks:
+    - json_path: {path: error.code, exists: true}

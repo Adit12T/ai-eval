@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,15 @@ class Adapter:
         if token:
             h["Authorization"] = f"Bearer {token}"
         return h
+
+    def overdue(self, t0: float, res: Result) -> bool:
+        """`timeout` is also a limit for the whole streamed answer. The HTTP read timeout alone never
+        fires while tokens keep coming, so a model stuck in a loop would hold the run for as long as it
+        writes. Marks the result as a transport error when the limit is passed."""
+        if time.perf_counter() - t0 <= self.timeout:
+            return False
+        res.error = f"no complete answer within {self.timeout:g} s (the stream was still going)"
+        return True
 
     def merged_input(self, case_input: dict) -> dict:
         return {**(self.target.get("defaults") or {}), **case_input}

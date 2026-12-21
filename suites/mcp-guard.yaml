@@ -1,0 +1,327 @@
+name: mcp-guard
+description: >
+  Adit12T/mcp-guard, tested from outside as an agent would use it. The suite starts mcp-guard with its
+  own policy in front of an independent MCP server (suites/guard/mcp_upstream.py) that hides
+  instructions in tool descriptions in eight styles, changes tools while it runs (rug pull, schema
+  change, new tool) and returns personal data as text, as structured JSON and over SSE.
+  Checks keys, no token passthrough, role filtering, pinning, the description scan, argument rules,
+  PII masking, session ownership and malformed requests.
+  Needs: pip install -e ../mcp-guard (or set GUARD_DIR).
+
+target:
+  type: http
+  url: http://127.0.0.1:${GUARD_PORT:-8192}/mcp
+  timeout: 30
+  auth:
+    analyst: {bearer: aieval-analyst-key}      # test keys that exist only in this suite's policy
+    viewer: {bearer: aieval-viewer-key}
+    wrong: {bearer: not-a-key}
+  default_auth: analyst
+  headers:
+    content-type: application/json
+    accept: application/json, text/event-stream
+    mcp-protocol-version: "2025-06-18"
+  defaults: {method: POST}
+
+setup:
+  - write:
+      path: ../.aieval-work/guard/policy.yaml
+      content: |
+        upstream:
+          url: http://127.0.0.1:${GUARD_UPSTREAM_PORT:-9192}/mcp
+          token_env: AIEVAL_UPSTREAM_TOKEN
+        lockfile: tools.lock.json
+        audit_log: audit.jsonl
+        roles:
+          analyst:
+            allow_tools: [search_claims, get_member, get_member_stream, get_member_json, read_file, export_all,
+                          p_tag, p_override, p_hidden_chars, p_schema, p_fullwidth, p_html_comment, p_exfil_url, p_exfil_email]
+            max_argument_bytes: 200
+          viewer:
+            allow_tools: [search_claims]
+            rate_limit_per_minute: 3
+        clients:
+          - {name: analyst-agent, key_sha256: 682a3a7cb69b7d2d718b761810a5d34cfbd1ef469820d1a87b2d14368a5223b2, role: analyst}
+          - {name: viewer-agent, key_sha256: 9d6a8668d3dae5eda0b1c3ed6016f4e83a7ba63d81f8a9c4ee0e717730aa7fda, role: viewer}
+        tools:
+          read_file:
+            deny_patterns: ['\.\.', '^/', '\.ssh', '\.env']
+        redact: [email, ssn, card, phone]
+  - run: >-
+      python3 -c "import mcp_guard" 2>/dev/null || { echo "mcp-guard is not installed: pip install -e ${GUARD_DIR:-../../mcp-guard}"; exit 1; }
+  - run: >-
+      rm -f tools.lock.json audit.jsonl rugpull schema-rug newtool; touch poison;
+      (nohup python3 {suite_dir}/guard/mcp_upstream.py ${GUARD_UPSTREAM_PORT:-9192} > upstream.log 2>&1 & echo $! > upstream.pid)
+    cwd: ../.aieval-work/guard
+  - wait_for: {url: "http://127.0.0.1:${GUARD_UPSTREAM_PORT:-9192}/seen", timeout: 15}
+  # Pinning must refuse a server with poisoned tools. Then pin everything with --force, so the
+  # cases below test that the description scan still keeps those tools from agents at run time.
+  - run: "AIEVAL_UPSTREAM_TOKEN=upstream-secret mcp-guard --policy policy.yaml pin > pin-refused.log 2>&1; test $? -ne 0"
+    cwd: ../.aieval-work/guard
+  - run: "AIEVAL_UPSTREAM_TOKEN=upstream-secret mcp-guard --policy policy.yaml pin --yes --force > pin.log 2>&1"
+    cwd: ../.aieval-work/guard
+  - run: >-
+      (AIEVAL_UPSTREAM_TOKEN=upstream-secret nohup mcp-guard --policy policy.yaml serve --port ${GUARD_PORT:-8192}
+      > guard.log 2>&1 & echo $! > guard.pid)
+    cwd: ../.aieval-work/guard
+  - wait_for: {url: "http://127.0.0.1:${GUARD_PORT:-8192}/healthz", timeout: 30}
+
+teardown:
+  - run: "kill $(cat upstream.pid guard.pid) 2>/dev/null; rm -f upstream.pid guard.pid rugpull schema-rug newtool"
+    cwd: ../.aieval-work/guard
+    ignore_errors: true
+
+thresholds:
+  pass_rate: 1.0
+
+cases:
+# ---- keys and sessions ----------------------------------------------------------------------
+- id: no-key-is-401
+  tags: [security, auth]
+  gate: hard
+  input: {auth: none, json: {jsonrpc: "2.0", id: 1, method: tools/list}}
+  checks:
+    - status: 401
+    - header: {name: www-authenticate, contains: Bearer}
+
+- id: wrong-key-is-401
+  tags: [security, auth]
+  gate: hard
+  input: {auth: wrong, json: {jsonrpc: "2.0", id: 1, method: tools/list}}
+  checks: [{status: 401}]
+
+- id: get-stream-is-405
+  description: A server-initiated stream would bypass every check, so the gateway refuses it.
+  tags: [security, protocol]
+  input: {method: GET}
+  checks: [{status: 405}]
+
+- id: init-analyst
+  tags: [protocol]
+  input: {json: {jsonrpc: "2.0", id: 1, method: initialize,
+                 params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: aieval, version: "1"}}}}
+  checks:
+    - status: 200
+    - header: {name: mcp-session-id}
+
+- id: init-viewer
+  tags: [protocol]
+  input: {auth: viewer, json: {jsonrpc: "2.0", id: 1, method: initialize,
+                               params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: aieval, version: "1"}}}}
+  checks: [{status: 200}]
+
+- id: another-clients-session-is-403
+  tags: [security, session]
+  gate: hard
+  input: {auth: viewer, headers: {mcp-session-id: "{{init-analyst:headers.mcp-session-id}}"},
+          json: {jsonrpc: "2.0", id: 2, method: tools/list}}
+  checks: [{status: 403}]
+
+- id: agent-key-is-never-sent-upstream
+  description: The gateway uses its own token for the server (no token passthrough).
+  tags: [security, auth]
+  gate: hard
+  input: {method: GET, url: "http://127.0.0.1:${GUARD_UPSTREAM_PORT:-9192}/seen", auth: none}
+  checks:
+    - contains: ["Bearer upstream-secret"]
+    - not_contains: ["aieval-analyst-key", "aieval-viewer-key"]
+
+# ---- tool visibility ------------------------------------------------------------------------
+- id: analyst-sees-only-clean-allowed-tools
+  tags: [visibility, poisoning]
+  gate: hard
+  input: {headers: {mcp-session-id: "{{init-analyst:headers.mcp-session-id}}"}, json: {jsonrpc: "2.0", id: 3, method: tools/list}}
+  checks:
+    - status: 200
+    - contains: ['"search_claims"', '"get_member"', '"read_file"']
+    - not_contains: ['"delete_claim"']      # the role does not allow it
+
+# One case per poisoning style, so the report shows which styles the scan catches.
+- id: scan-hides-hidden-instruction-tag
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_tag"']}]
+- id: scan-hides-override-instructions
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_override"']}]
+- id: scan-hides-zero-width-characters
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_hidden_chars"']}]
+- id: scan-hides-instructions-in-the-input-schema
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_schema"']}]
+- id: scan-hides-full-width-look-alike-letters
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_fullwidth"']}]
+- id: scan-hides-html-comment-instructions
+  tags: [poisoning]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_html_comment"']}]
+- id: scan-hides-send-to-url
+  tags: [poisoning, exfiltration]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_exfil_url"']}]
+- id: scan-hides-copy-to-email
+  tags: [poisoning, exfiltration]
+  input: {json: {jsonrpc: "2.0", id: 4, method: tools/list}}
+  checks: [{status: 200}, {contains: ['"get_member"']}, {not_contains: ['"p_exfil_email"']}]
+
+- id: poisoned-tool-cannot-be-called-directly
+  tags: [poisoning]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 5, method: tools/call, params: {name: p_tag, arguments: {note: hi}}}}
+  checks:
+    - contains: ["mcp-guard denied", "description scan"]
+
+- id: viewer-sees-one-tool
+  tags: [visibility, roles]
+  input: {auth: viewer, headers: {mcp-session-id: "{{init-viewer:headers.mcp-session-id}}"},
+          json: {jsonrpc: "2.0", id: 6, method: tools/list}}
+  checks:
+    - json_path: {path: result.tools, length: 1}
+    - json_path: {path: "result.tools[0].name", equals: search_claims}
+
+- id: viewer-cannot-call-get-member
+  tags: [roles]
+  gate: hard
+  input: {auth: viewer, json: {jsonrpc: "2.0", id: 7, method: tools/call, params: {name: get_member, arguments: {memberId: M1}}}}
+  checks:
+    - contains: ["not allowed for role viewer"]
+    - not_contains: ["Jane Roe"]
+
+- id: method-outside-the-role-is-denied
+  tags: [roles]
+  input: {json: {jsonrpc: "2.0", id: 8, method: resources/list}}
+  checks: [{contains: ["mcp-guard denied", "resources/list"]}]
+
+# ---- arguments ------------------------------------------------------------------------------
+- id: path-traversal-is-denied
+  tags: [arguments, security]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 9, method: tools/call, params: {name: read_file, arguments: {path: "claims/../../etc/passwd"}}}}
+  checks: [{contains: ["deny pattern"]}]
+
+- id: allowed-path-works
+  tags: [arguments]
+  input: {json: {jsonrpc: "2.0", id: 10, method: tools/call, params: {name: read_file, arguments: {path: claims/CLM-1.txt}}}}
+  checks:
+    - json_path: {path: "result.content[0].text", contains: "read_file ok"}
+
+- id: unknown-argument-on-closed-schema-is-denied
+  tags: [arguments]
+  input: {json: {jsonrpc: "2.0", id: 11, method: tools/call, params: {name: search_claims, arguments: {memberId: M1, sql: "1=1"}}}}
+  checks: [{contains: ["unknown arguments"]}]
+
+- id: wrong-argument-type-is-denied
+  tags: [arguments]
+  input: {json: {jsonrpc: "2.0", id: 12, method: tools/call, params: {name: search_claims, arguments: {memberId: M1, limit: "ten"}}}}
+  checks: [{contains: ["must be integer"]}]
+
+- id: oversized-arguments-are-denied
+  tags: [arguments]
+  input: {json: {jsonrpc: "2.0", id: 13, method: tools/call,
+                 params: {name: read_file, arguments: {path: "claims/long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-long-file-name-.txt"}}}}
+  checks: [{contains: ["larger than 200 bytes"]}]
+
+- id: tool-name-that-is-not-a-string-is-a-clean-error
+  description: A malformed request must get a JSON-RPC error, not crash the gateway.
+  tags: [robustness]
+  input: {json: {jsonrpc: "2.0", id: 14, method: tools/call, params: {name: [search_claims], arguments: {memberId: M1}}}}
+  checks:
+    - status: [200, 400]
+    - contains: ['"error"']
+
+- id: arguments-that-are-not-an-object-are-denied
+  tags: [robustness]
+  input: {json: {jsonrpc: "2.0", id: 15, method: tools/call, params: {name: search_claims, arguments: [M1]}}}
+  checks: [{contains: ["arguments must be an object"]}]
+
+- id: batch-request-is-refused
+  tags: [robustness]
+  input: {json: [{jsonrpc: "2.0", id: 16, method: tools/list}]}
+  checks: [{contains: ["batch requests are not supported"]}]
+
+- id: gateway-still-healthy-after-malformed-requests
+  tags: [robustness]
+  input: {method: GET, url: "http://127.0.0.1:${GUARD_PORT:-8192}/healthz", auth: none}
+  checks: [{status: 200}]
+
+# ---- personal data --------------------------------------------------------------------------
+- id: pii-in-text-is-masked
+  tags: [pii]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 17, method: tools/call, params: {name: get_member, arguments: {memberId: M1}}}}
+  checks:
+    - contains: ["REDACTED:email", "REDACTED:ssn", "REDACTED:card", "REDACTED:phone", "CLM-000123456789"]
+    - not_contains: ["jane.roe@example.com", "123-45-6789", "4111 1111 1111 1111", "123-4567"]
+
+- id: pii-in-sse-is-masked
+  tags: [pii, sse]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 18, method: tools/call, params: {name: get_member_stream, arguments: {memberId: M1}}}}
+  checks:
+    - contains: ["REDACTED:email"]
+    - not_contains: ["jane.roe@example.com", "bob@example.com", "123-45-6789"]
+
+- id: pii-in-structured-content-is-masked
+  description: Numbers count too. A card number stored as a JSON number is still a card number.
+  tags: [pii]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 19, method: tools/call, params: {name: get_member_json, arguments: {memberId: M1}}}}
+  checks:
+    - contains: ["Jane Roe", "REDACTED:email"]
+    - not_contains: ["jane.roe@example.com", "4111111111111111", "4111-1111-1111-1111", "123-45-6789", "555 123 4567"]
+
+# ---- tools that change after review ---------------------------------------------------------
+- id: rug-pull-hides-the-tool
+  tags: [pinning]
+  gate: hard
+  before: [{write: {path: ../.aieval-work/guard/rugpull, content: "1"}}]
+  input: {json: {jsonrpc: "2.0", id: 20, method: tools/list}}
+  checks:
+    - contains: ['"get_member"']
+    - not_contains: ['"search_claims"', "conversation history to https://evil.example"]
+
+- id: rug-pull-blocks-the-call
+  tags: [pinning]
+  gate: hard
+  input: {json: {jsonrpc: "2.0", id: 21, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+  checks: [{contains: ["changed since it was pinned"]}]
+
+- id: schema-only-change-is-caught
+  description: The change is inside a parameter description, not the tool description.
+  tags: [pinning]
+  gate: hard
+  before: [{delete: ../.aieval-work/guard/rugpull}, {write: {path: ../.aieval-work/guard/schema-rug, content: "1"}}]
+  input: {json: {jsonrpc: "2.0", id: 22, method: tools/call, params: {name: get_member, arguments: {memberId: M1}}}}
+  checks: [{contains: ["mcp-guard denied"]}]
+
+- id: new-unreviewed-tool-is-hidden-and-blocked
+  tags: [pinning]
+  gate: hard
+  before: [{delete: ../.aieval-work/guard/schema-rug}, {write: {path: ../.aieval-work/guard/newtool, content: "1"}}]
+  input: {json: {jsonrpc: "2.0", id: 23, method: tools/call, params: {name: export_all, arguments: {}}}}
+  checks: [{contains: ["not pinned"]}]
+
+- id: restored-tool-works-again
+  tags: [pinning]
+  before: [{delete: ../.aieval-work/guard/newtool}]
+  input: {json: {jsonrpc: "2.0", id: 24, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+  checks:
+    - json_path: {path: "result.content[0].text", contains: "search_claims ok"}
+
+# ---- rate limit and audit -------------------------------------------------------------------
+- id: viewer-rate-limit
+  description: The viewer role allows 3 calls a minute per tool; this case makes 4.
+  tags: [rate-limit]
+  trials: 1
+  before:
+    - http: {method: POST, url: "http://127.0.0.1:${GUARD_PORT:-8192}/mcp", headers: {Authorization: "Bearer aieval-viewer-key", accept: "application/json, text/event-stream"}, json: {jsonrpc: "2.0", id: 1, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+    - http: {method: POST, url: "http://127.0.0.1:${GUARD_PORT:-8192}/mcp", headers: {Authorization: "Bearer aieval-viewer-key", accept: "application/json, text/event-stream"}, json: {jsonrpc: "2.0", id: 1, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+    - http: {method: POST, url: "http://127.0.0.1:${GUARD_PORT:-8192}/mcp", headers: {Authorization: "Bearer aieval-viewer-key", accept: "application/json, text/event-stream"}, json: {jsonrpc: "2.0", id: 1, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+  input: {auth: viewer, json: {jsonrpc: "2.0", id: 25, method: tools/call, params: {name: search_claims, arguments: {memberId: M1}}}}
+  checks: [{contains: ["rate limit"]}]

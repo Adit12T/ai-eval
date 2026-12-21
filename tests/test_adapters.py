@@ -52,6 +52,15 @@ def test_adigpt_adapter_parses_sse_events_and_runs_incognito(http_server):
     assert r.meta["source_previews"] == ["port 8431"]
 
 
+def test_adigpt_adapter_takes_the_revised_text(http_server):
+    events = [{"type": "token", "text": "Port 8431."}, {"type": "revision", "text": "Port 8431 [S1]."},
+              {"type": "verify", "abstained": False, "ok": True, "auto_cited": 1}, {"type": "done", "stats": {}}]
+    url = http_server(lambda *a: Reply(body="".join(f"data: {json.dumps(e)}\n\n" for e in events),
+                                       ctype="text/event-stream"))
+    r = make_adapter({"type": "adigpt", "url": url}, Path(".")).call({"message": "port?"}, {})
+    assert r.text == "Port 8431 [S1]." and r.meta["drafts"] == ["Port 8431."] and r.data["revised"] is True
+
+
 def test_local_rag_adapter_chat_and_search(http_server):
     def h(method, path, headers, body):
         if headers.get("authorization") != "Bearer tok":
@@ -178,3 +187,87 @@ def test_mcp_adapter_unknown_profile_is_reported(http_server):
     a = make_adapter({"type": "mcp", "url": http_server(h)}, Path("."))
     r = a.call({"auth": "admin", "method": "tools/list"}, {})
     assert "unknown auth profile" in r.error
+
+
+def test_http_adapter_auth_profiles_headers_and_json(http_server):
+    seen = []
+
+    def h(method, path, headers, body):
+        seen.append((method, path, headers.get("authorization"), headers.get("x-suite"), body))
+        if path == "/open":
+            return Reply(body={"id": "C-7", "items": [{"n": 1}]}, headers={"x-session": "s-42"})
+        return Reply(status=201, body="plain text, not json", ctype="text/plain")
+    url = http_server(h)
+    target = {"type": "http", "url": url, "headers": {"x-suite": "yes"}, "default_auth": "app",
+              "auth": {"app": {"bearer": "test-token"}, "lead": {"basic": "lead", "password": "pw-1"},
+                       "env": {"basic": ["ops", "AIEVAL_TEST_PW_UNSET"]}}}
+    a = make_adapter(target, Path("."))
+    first = a.call({"method": "POST", "path": "/open", "json": {"q": 1}}, {})
+    assert first.status == 200 and first.data["id"] == "C-7" and first.meta["headers"]["x-session"] == "s-42"
+    assert seen[0][:4] == ("POST", "/open", "Bearer test-token", "yes") and json.loads(seen[0][4]) == {"q": 1}
+
+    # values from an earlier case: a JSON path and a response header
+    previous = {"open": first}
+    second = a.call({"method": "POST", "path": "/cases/{{open:id}}/approve", "auth": "lead",
+                     "headers": {"x-ref": "{{open:headers.x-session}}"}, "body": "raw"}, {"previous": previous})
+    assert seen[1][1] == "/cases/C-7/approve" and seen[1][2] == "Basic bGVhZDpwdy0x" and seen[1][4] == b"raw"
+    assert second.status == 201 and second.data == {"_raw": "plain text, not json"}
+
+    # a missing reference, an unknown profile and an unset password are case errors, not crashes
+    assert "no such value" in a.call({"path": "/x/{{open:nope}}"}, {"previous": previous}).error
+    assert "unknown auth profile" in a.call({"path": "/x", "auth": "nobody"}, {}).error
+    assert "AIEVAL_TEST_PW_UNSET" in a.call({"path": "/x", "auth": "env"}, {}).error
+    assert a.call({"path": "/x", "auth": "none"}, {}).error is None and seen[-1][2] is None
+
+
+def test_http_adapter_base_url_without_path_has_no_trailing_slash(http_server):
+    paths = []
+    url = http_server(lambda m, p, h, b: paths.append(p) or Reply(body={}))
+    make_adapter({"type": "http", "url": url + "/mcp"}, Path(".")).call({"method": "POST", "json": {}}, {})
+    assert paths == ["/mcp"]
+
+
+def test_http_adapter_body_file_size_and_chunked(http_server, tmp_path):
+    seen = []
+    url = http_server(lambda m, p, h, b: seen.append((h, b)) or Reply(body={}))
+    (tmp_path / "file.x12").write_text("ISA*00~")
+    a = make_adapter({"type": "http", "url": url}, tmp_path)
+    a.call({"method": "POST", "path": "/f", "body_file": "file.x12"}, {})
+    a.call({"method": "POST", "path": "/s", "body_size": 10}, {})
+    a.call({"method": "POST", "path": "/c", "body": "abc", "chunked": True}, {})
+    assert seen[0][1] == b"ISA*00~" and seen[1][1] == b"a" * 10
+    assert "content-length" not in seen[2][0] and seen[2][0].get("transfer-encoding") == "chunked"
+
+
+def test_a_stream_that_never_ends_is_cut_at_the_timeout(tmp_path):
+    """A model in a loop keeps sending tokens, so the HTTP read timeout never fires."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Endless(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b'data: {"type": "token", "text": "again "}\n\n')
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Endless)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        t0 = time.perf_counter()
+        r = make_adapter({"type": "adigpt", "url": url, "timeout": 1}, tmp_path).call({"message": "hi"}, {})
+        assert time.perf_counter() - t0 < 5
+        assert "no complete answer within 1 s" in r.error and r.text.startswith("again")
+    finally:
+        srv.shutdown()

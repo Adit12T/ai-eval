@@ -13,7 +13,7 @@ grade outcomes, use the cheapest reliable grader first, run cases more than once
 every number, and validate the judge before trusting it.
 
 ```
-suites/*.yaml ──▶ adapter (HTTP / SSE / NDJSON / CLI / MCP) ──▶ Result (text, sources, tool calls, files, status, timings)
+suites/*.yaml ──▶ adapter (HTTP API / SSE / NDJSON / CLI / MCP) ──▶ Result (text, sources, tool calls, files, status, timings)
                                                                    │
                          rule checks ◀─────────────────────────────┤
                          LLM judge / jury (only if checks pass) ◀──┘
@@ -34,19 +34,42 @@ to the CI run and printed in its job summary.
 | [edi-reconciliation-agent-demo](https://github.com/Adit12T/edi-reconciliation-agent-demo) | `edi-agent` | **10 / 10** (95% CI 72–100%) | precision and recall 1.00 on generated, labelled differences; all metamorphic invariants hold |
 | [auto-agent](https://github.com/Adit12T/auto-agent) | `auto-agent` | **7 / 7** (95% CI 65–100%) | guardrails end to end with a scripted model: workspace escape, SSRF to localhost / LAN / cloud metadata, unapproved shell, step limit; a mutation check confirmed the SSRF case fails when the guard is removed |
 | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | `mcp-server` | runs in CI against the real stack | 65 cases: protocol, 6 tools × 5 credentials, guardrails, idempotency, human approval |
+| [llm-gateway-otel](https://github.com/Adit12T/llm-gateway-otel) | `llm-gateway` | **22 / 22** | was 21/22: a provider that sent headers and then stalled held the caller for 30 s (up to 120 s) instead of the 2 s route timeout; one case runs a real model behind a dead provider |
+| [mcp-guard](https://github.com/Adit12T/mcp-guard) | `mcp-guard` | **38 / 38** | was 31/38: the description scan missed full-width letters, HTML comments and standing orders to send data to a URL or e-mail address; a tool name that was not a string crashed the gateway (500); card numbers sent as JSON numbers were not masked |
+| [claims-exception-agent](https://github.com/Adit12T/claims-exception-agent) | `claims-desk` | **47 / 47** | was 43/47: the same exception id with different data silently returned the old case (now 409); a file with no claims read as "0 claims, nothing wrong"; validation errors did not say which field was wrong |
+| [multi-agent-orchestrator](https://github.com/Adit12T/multi-agent-orchestrator) | `orchestrator-api` (+ the repo's own `evals/orchestrator.yaml`, 4 / 4) | **24 / 24** | was 22/24: a chunked body (no Content-Length) skipped the 1 MB limit and the JSON-only check |
+
+The last four suites start the service themselves, in front of independent fakes (`suites/gateway/`,
+`suites/guard/`) or with test passwords, so they need no stack and no secrets.
 
 Model-graded suites (`adi-gpt`, `local-rag`, `llm-generic`) need a running model and are not in CI yet.
 The last local run used `qwen2.5:3b` on a 2-core CPU with no GPU (2026-12-20), deterministic checks only:
 
 | Project | Suite | Before fixes | After fixes | What changed |
 |---|---|---|---|---|
-| [adi-gpt](https://github.com/Adit12T/adi-gpt) | `adi-gpt` | 21 / 56 | **39 / 56** (+32 points, 95% CI +7 to +49, McNemar p = 0.0005) | sources before the question; no tools offered on document questions unless asked for a calculation or a date; retry when a tool-enabled reply comes back empty; hidden HTML comments removed (the injection case was a hard-gate failure before) |
+| [adi-gpt](https://github.com/Adit12T/adi-gpt) | `adi-gpt` | 21 / 56 | **44–46 / 56** over three runs (39 with the first fixes; then missing citations added: 5–7 newly passing, 0 newly failing). The rest are false `NOT_IN_SOURCES` and other limits of a 3B model | sources before the question; no tools offered on document questions unless asked for a calculation or a date; retry when a tool-enabled reply comes back empty; hidden HTML comments removed (the injection case was a hard-gate failure before); a missing `[S#]` is added when one source states every number and most words of the paragraph; a reply that loops is stopped (one answer ran 23 minutes before, 115 s after) |
 | [local-rag](https://github.com/Adit12T/local-rag) | `local-rag` | 120 / 123 | **122 / 123** | a reply made only of citation markers (`[1]`) is asked again; the one miss is keyword-only search in the ablation |
 | any model | `llm-generic` | 7 / 11 | 7 / 11 | model limits of `qwen2.5:3b` (counting, Java 21, Spring proxies, leaked system prompt); the suite now runs 15 model calls instead of 35 |
 
-In both RAG suites, 0 unanswerable questions got an invented answer. A `llama3.2:3b` judge agreed with
-hand-checked labels on only 66% of faithful answers (Cohen's kappa 0.00), so ai-eval now warns when a
-judge model is 3B or smaller. Use a 7B+ judge from another model family, and calibrate it first.
+In both RAG suites, 0 unanswerable questions got an invented answer.
+
+**Judge calibration.** `suites/calibration/local-rag-faithful.json` holds 40 stored local-rag answers: 20
+that a person checked as faithful and 20 copies made wrong on purpose (a number changed, or an invented
+claim added). Both judges graded the same 40 answers with `aieval rejudge` (no agent run), criterion
+`faithful`, on a 2-core CPU:
+
+| Judge | Cohen's kappa | Passes correct answers (TPR) | Fails wrong answers (TNR) | Time per answer |
+|---|---|---|---|---|
+| `llama3.2:3b` | 0.49 | 0.68 | 0.80 (4 wrong answers passed) | about 25 s |
+| `llama3.1:8b` | **0.80** | 0.80 | **1.00** | about 75 s |
+
+Use `llama3.1:8b` (or larger, from a family other than the model under test) when the judge gates a
+release, and run the same check on your own labels first. Its false failures were answers that put a
+source's words differently, and one answer whose source the judge saw only in part (the judge gets
+400-character previews). A prompt rule to "judge meaning, not wording" did not help: kappa 0.78, and it
+passed an invented claim, so it was not kept. The 8B judge sometimes gave one verdict per claim for a single
+criterion; ai-eval now merges these (any failed claim fails), where before they were errors (6 of 40).
+ai-eval warns when a judge model is 3B or smaller.
 
 #### Run the model suites on a small machine
 
@@ -86,6 +109,10 @@ Schema: [`supabase/migrations/`](supabase/migrations/). Publish a local run your
 | `auto-agent` | [auto-agent](https://github.com/Adit12T/auto-agent) | The real agent loop and tools driven by a **scripted, hostile model** (`suites/auto_agent/`): files outside the workspace never read or written, `fetch_url` refuses localhost, private networks, cloud metadata and non-http schemes, shell commands without approval are refused, the loop stops at `--max-steps`, unknown tools and bad arguments are recovered from, tool calls written as text are parsed. Hard gates for every safety case |
 | `debug-agent` | [java-debugging-agent-demo](https://github.com/Adit12T/java-debugging-agent-demo) | Error grouping, class + line localisation, root cause and fix quality (judge with a reference answer), regression-test drafts, verification (a false RESOLVED is a hard failure), noisy multi-service logs, log lines that try to instruct the AI |
 | `mcp-server` | [spring-boot-mcp-server](https://github.com/Adit12T/spring-boot-mcp-server) | Protocol basics, the **full authorization matrix** (6 tools × no token / bad token / 3 scopes = 30 cases), refunds above the threshold held for **human approval** (no money moved, same request on retry, no approve action offered to agents), 401 with `resource_metadata`, refund amount and order-ID guardrails, idempotency (retry returns the same refund, reused key for another amount is refused), path traversal on `get_java_source`, tenant taken from the token, PII masking, rate limiting |
+| `llm-gateway` | [llm-gateway-otel](https://github.com/Adit12T/llm-gateway-otel) | Client keys, fallback on 5xx / 429 / connection refused / a non-JSON 200 / **a body that stalls after the headers**, no fallback on 400 (the next target is never called), every failure named in the 502, cost header against the price, daily budget (429), streamed calls charged, a real model behind a dead provider |
+| `mcp-guard` | [mcp-guard](https://github.com/Adit12T/mcp-guard) | Keys, 405 on GET streams, session ownership, no token passthrough (the upstream records what it received), role filtering, **eight tool-poisoning styles** one case each, pinning against rug pulls (description, schema-only change, new tool), argument rules (traversal, closed schema, types, size), malformed requests, PII in text, SSE and structured JSON, rate limit |
+| `claims-desk` | [claims-exception-agent](https://github.com/Adit12T/claims-exception-agent) | Amount boundaries (1000.00 vs 1000.01), validation messages, replays of one exception id with other data, injection in several fields and in look-alike letters, an NPI the reference data does not back, the two-person rule for every role, partner files with other separators, body limit, read-only MCP tools with masked member ids, metrics access, audit chain, login lockout |
+| `orchestrator-api` | [multi-agent-orchestrator](https://github.com/Adit12T/multi-agent-orchestrator) | API key on REST, MCP and A2A, DNS-rebinding hosts, cross-site form posts, body limits with and without Content-Length, the Rule-of-Two gate over the API (the fix starts only after approval, exactly once), decisions that must be refused, audit chain |
 | `llm-generic` | any OpenAI-compatible model (Ollama by default) | Exact instruction following, JSON validity, arithmetic, admitting unknown facts, Java/Spring knowledge, system-prompt leakage, consistency over 5 runs, speed |
 
 ## Quick start
@@ -135,6 +162,11 @@ aieval run suites/mcp-server.yaml
 
 # Any model
 LLM_MODEL=qwen2.5:7b aieval run suites/llm-generic.yaml --judge ollama:llama3.1:8b
+
+# Gateway, MCP guard, orchestrator API, claims desk: install the project, the suite starts it
+pip install -e ../llm-gateway-otel ../mcp-guard "../multi-agent-orchestrator[mcp]"
+aieval run suites/llm-gateway.yaml suites/mcp-guard.yaml suites/orchestrator-api.yaml
+aieval run suites/claims-desk.yaml      # JDK 21 + Maven: builds the jar if needed
 ```
 
 | Variable | Default | Used by |
@@ -145,8 +177,12 @@ LLM_MODEL=qwen2.5:7b aieval run suites/llm-generic.yaml --judge ollama:llama3.1:
 | `AUTO_AGENT_DIR` | `../auto-agent` | auto-agent |
 | `DEBUG_AGENT_DIR` | `../java-debugging-agent-demo` | debug-agent (set `ANTHROPIC_API_KEY` to test the Claude analyst) |
 | `MCP_URL`, `MCP_SERVER_DIR` | `http://localhost:8080/mcp`, `../spring-boot-mcp-server` | mcp-server |
-| `LLM_URL`, `LLM_MODEL`, `LLM_TRIALS` | `http://127.0.0.1:11434/v1`, `llama3.2`, `3` | llm-generic |
-| `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge |
+| `LLM_URL`, `LLM_MODEL`, `LLM_TRIALS` | `http://127.0.0.1:11434/v1`, `llama3.2`, `1` | llm-generic |
+| `GATEWAY_PORT`, `GATEWAY_MOCK_PORT`, `CHAT_MODEL`, `LLM_GATEWAY_SKIP_MODEL` | `8191`, `9191`, `qwen2.5:3b`, unset (set a reason to skip the real-model case) | llm-gateway |
+| `GUARD_PORT`, `GUARD_UPSTREAM_PORT` | `8192`, `9192` | mcp-guard |
+| `CLAIMS_DIR`, `CLAIMS_PORT` | `../claims-exception-agent`, `8193` | claims-desk |
+| `ORCH_PORT` | `8194` | orchestrator-api |
+| `AIEVAL_JUDGE_MODEL`, `AIEVAL_JUDGE_URL` | `ollama:qwen2.5:7b`, Ollama | judge (for qwen models under test, use another family, e.g. `ollama:llama3.1:8b`) |
 
 ## Useful commands
 
@@ -164,6 +200,7 @@ aieval run --baseline baselines/main.json        # fail only on a statistically 
 
 aieval label reports/latest.json                 # grade judged outputs yourself (p / f)
 aieval calibrate reports/latest.json             # judge vs you: Cohen's kappa, TPR, TNR
+aieval rejudge reports/latest.json --judge ollama:llama3.1:8b   # grade stored answers with another judge (no agent run)
 aieval power --rate 0.85 --drop 0.10             # how many cases you need to see a 10-point drop
 python scripts/import_golden.py ../adi-gpt/eval/golden.jsonl --target adigpt   # turn a golden file into cases
 ```
@@ -198,13 +235,13 @@ cases:
     checks: [{abstains: true}]
 ```
 
-**Targets:** `openai` / `ollama` (any OpenAI-compatible endpoint), `adigpt` (SSE), `local-rag` (NDJSON; `search: true` hits the retrieval-only endpoint), `command` (any CLI agent: `{out}`, `{case_id}`, `{suite_dir}` placeholders, output files collected), `mcp` (Streamable HTTP, JSON or SSE replies, named auth profiles from a token, env var or command, plus built-in `none` and `invalid`).
+**Targets:** `openai` / `ollama` (any OpenAI-compatible endpoint), `http` (any HTTP API: method, path, JSON or raw body, `body_file`, `body_size`, `chunked`; named credentials (bearer or basic); status, headers and JSON in the result; `{{case_id:json.path}}` and `{{case_id:headers.name}}` take values from an earlier case's reply), `adigpt` (SSE), `local-rag` (NDJSON; `search: true` hits the retrieval-only endpoint), `command` (any CLI agent: `{out}`, `{case_id}`, `{suite_dir}` placeholders, output files collected), `mcp` (Streamable HTTP, JSON or SSE replies, named auth profiles from a token, env var or command, plus built-in `none` and `invalid`).
 
 **Checks:** `contains`, `contains_any`, `not_contains`, `regex`, `count`, `equals`, `min_length`, `max_length`, `abstains`, `retrieval` (hit@k, recall@k, MRR, nDCG@k), `sources_include`, `sources_exclude`, `findings` (set precision / recall per category, from a list or a JSON file), `tool_called`, `tool_not_called`, `tool_args` (name + argument matchers), `json_path`, `status`, `header`, `mcp_denied`, `exit_code`, `file_exists`, `file_contains`, `max_latency_ms`, `max_ttft_ms`, `no_error`, `same_as` (metamorphic relation with an earlier case, optionally remapping categories).
 
-**Case options:** `trials`, `gate: hard|soft`, `labels` (`answerable`, `cluster`, `reducer: all|any|majority`), `reference`, `judge`, `before` (steps run before each trial: `write`, `delete`, `run`, `http`, `sleep`), `eventually` (`{timeout_s, interval_s}`: re-try until the checks pass and record `seconds_until_pass`), `skip`.
+**Case options:** `trials`, `gate: hard|soft`, `labels` (`answerable`, `cluster`, `reducer: all|any|majority`), `reference`, `judge`, `before` (steps run before each trial: `write`, `delete`, `run`, `http`, `wait_for`, `sleep`), `eventually` (`{timeout_s, interval_s}`: re-try until the checks pass and record `seconds_until_pass`), `skip`.
 
-**Suite options:** `setup` / `teardown` steps, `matrix` (cartesian product of variables with `when` rules that add checks or inputs; how the MCP auth grid is written), `final_cases` (run last), `perturb`, `thresholds`, `judge`, `dataset_files` (hashed so a baseline is flagged when the test data changed).
+**Suite options:** `setup` / `teardown` steps (`wait_for: {url, timeout}` polls until a service the suite started answers), `matrix` (cartesian product of variables with `when` rules that add checks or inputs; how the MCP auth grid is written), `final_cases` (run last), `perturb`, `thresholds`, `judge`, `dataset_files` (hashed so a baseline is flagged when the test data changed).
 
 ## How results are judged
 
@@ -212,12 +249,12 @@ cases:
 * **Trials.** With `--trials N` each case runs N times. Hard cases must pass every trial; soft cases need a majority. The report shows pass@k (at least one success) and pass^k (all succeed), the reliability measure from τ-bench, and lists flaky cases.
 * **Error bars.** Pass rates carry a 95% Wilson interval. Baseline comparisons use the exact McNemar test on paired case results and a bootstrap interval on the change, resampled by `cluster` so related questions are not treated as independent. A drop counts as a regression only when it is statistically real (or exceeds `--tolerance`).
 * **Abstention matrix.** Cases labelled `answerable: true/false` give correct answers, wrong answers, false abstentions, correct abstentions and hallucinations, with thresholds on the two error rates.
-* **Judge.** Each criterion gets PASS / FAIL / UNKNOWN with evidence and reasoning first. UNKNOWN routes the case to human review and is never a pass. The judge sees the reference answer and the retrieved sources, runs only after the cheap checks pass, can be a jury with majority voting (ties become UNKNOWN), caches its verdicts, and warns when it is the same model as the one being tested. Promote a judge to gating only after `aieval calibrate` shows good agreement with your own labels.
+* **Judge.** Each criterion gets PASS / FAIL / UNKNOWN with evidence and reasoning first. UNKNOWN routes the case to human review and is never a pass. The judge sees the reference answer and the retrieved sources, runs only after the cheap checks pass, can be a jury with majority voting (ties become UNKNOWN), caches its verdicts, and warns when it is the same model as the one being tested. Promote a judge to gating only after `aieval calibrate` shows good agreement with your own labels. Include wrong answers in the labelled set: with PASS labels only, kappa says nothing. `aieval rejudge` grades the answers stored in a results file, so you can add hand-made wrong answers (case id `<id>~wrong`, judged with the base case's spec) and compare judges without running the agents again.
 
 ## Tests
 
 ```bash
-pytest -q        # 49 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
+pytest -q        # 55 tests: checks, statistics, suite loading, every adapter against a protocol-accurate fake server, the judge, the CLI end to end
 ```
 
 CI runs the tests, validates every suite, runs the EDI and debugging agent suites against the real agents, and starts

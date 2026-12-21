@@ -92,7 +92,7 @@ def test_trials_flaky_detection_and_pass_hat_k(tmp_path):
 def test_judge_in_the_loop_and_calibration(tmp_path, http_server, monkeypatch):
     def judge(method, path, headers, body):
         req = json.loads(body)
-        verdict = "PASS" if "GOOD" in req["messages"][1]["content"] else "FAIL"
+        verdict = "PASS" if "GOOD" in req["messages"][1]["content"].split("OUTPUT", 1)[-1] else "FAIL"
         content = {"criteria": [{"criterion": "x", "evidence": "", "reasoning": "", "verdict": verdict}]}
         return Reply(body={"choices": [{"message": {"content": json.dumps(content)}}]})
     url = http_server(judge)
@@ -116,6 +116,22 @@ def test_judge_in_the_loop_and_calibration(tmp_path, http_server, monkeypatch):
     labels.write_text(json.dumps({"key": "judged/good/0", "label": "PASS"}) + "\n" +
                       json.dumps({"key": "judged/bad/0", "label": "FAIL"}) + "\n")
     assert main(["calibrate", str(tmp_path / "reports" / "latest.json"), "--labels", str(labels)]) == 0
+
+    # rejudge: the stored answers are graded again without running the agent, and a hand-made control
+    # answer (id with a ~suffix) is judged with its base case's spec
+    data["suites"][0]["manifest"]["suite_file"] = str(tmp_path / "s.yaml")
+    control = json.loads(json.dumps(by["good"]))
+    control["id"] = "good~wrong"
+    control["trials"][0]["result"]["text"] = "poor answer written by hand"
+    data["suites"][0]["cases"].append(control)
+    stored = tmp_path / "stored.json"
+    stored.write_text(json.dumps(data))
+    agent.write_text("raise SystemExit('the agent must not run again')\n")
+    assert main(["rejudge", str(stored), "--judge", "ollama:other", "--out", str(tmp_path / "re.json")]) == 0
+    re_run = json.loads((tmp_path / "re.json").read_text())
+    verdicts = {c["id"]: c["trials"][0]["judge"]["verdict"] for c in re_run["suites"][0]["cases"]}
+    assert verdicts == {"good": "PASS", "bad": "FAIL", "good~wrong": "FAIL"}
+    assert re_run["suites"][0]["manifest"]["judge_models"] == ["ollama:other"]
 
 
 def test_unreachable_target_is_skipped_not_failed(tmp_path):
@@ -158,3 +174,11 @@ def test_small_judge_model_is_flagged():
     assert is_small_model("ollama:smollm2:360m")
     assert not is_small_model("ollama:qwen2.5:7b") and not is_small_model("ollama:llama3.1:8b")
     assert not is_small_model("anthropic:claude-sonnet-4-5") and not is_small_model("openai:gpt-4.1-mini")
+
+
+def test_wait_for_step_polls_until_the_url_answers(http_server, tmp_path):
+    from aieval.runner import run_steps
+    url = http_server(lambda *a: Reply(body={"ok": True}))
+    assert run_steps([{"wait_for": {"url": url + "/healthz", "timeout": 5}}], tmp_path, lambda _m: None) is None
+    err = run_steps([{"wait_for": {"url": "http://127.0.0.1:9/healthz", "timeout": 0.5}}], tmp_path, lambda _m: None)
+    assert "did not answer within" in err
