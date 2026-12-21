@@ -118,6 +118,8 @@ class HttpAdapter(Adapter):
                 with self.client.stream(method, url, **kwargs) as r:
                     res.status, res.meta["headers"] = r.status_code, dict(r.headers)
                     for chunk in r.iter_text():
+                        if self.overdue(t0, res):
+                            break
                         if chunk and res.ttft_ms is None:
                             res.ttft_ms = (time.perf_counter() - t0) * 1000
                         res.text += chunk

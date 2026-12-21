@@ -43,6 +43,8 @@ class OpenAIAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if not line.startswith("data:") or line.strip() == "data: [DONE]":
                         continue
                     delta = json.loads(line[5:])["choices"][0].get("delta", {}).get("content") or ""
@@ -79,6 +81,8 @@ class AdiGptAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if line.startswith("data:"):
                         self._event(json.loads(line[5:]), res, t0)
         except (httpx.HTTPError, json.JSONDecodeError) as exc:
@@ -143,6 +147,8 @@ class LocalRagAdapter(Adapter):
                     res.error = f"HTTP {r.status_code}: {r.text[:300]}"
                     return res
                 for line in r.iter_lines():
+                    if self.overdue(t0, res):
+                        break
                     if not line.strip():
                         continue
                     ev = json.loads(line)

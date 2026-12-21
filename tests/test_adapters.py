@@ -237,3 +237,37 @@ def test_http_adapter_body_file_size_and_chunked(http_server, tmp_path):
     a.call({"method": "POST", "path": "/c", "body": "abc", "chunked": True}, {})
     assert seen[0][1] == b"ISA*00~" and seen[1][1] == b"a" * 10
     assert "content-length" not in seen[2][0] and seen[2][0].get("transfer-encoding") == "chunked"
+
+
+def test_a_stream_that_never_ends_is_cut_at_the_timeout(tmp_path):
+    """A model in a loop keeps sending tokens, so the HTTP read timeout never fires."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Endless(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b'data: {"type": "token", "text": "again "}\n\n')
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Endless)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        t0 = time.perf_counter()
+        r = make_adapter({"type": "adigpt", "url": url, "timeout": 1}, tmp_path).call({"message": "hi"}, {})
+        assert time.perf_counter() - t0 < 5
+        assert "no complete answer within 1 s" in r.error and r.text.startswith("again")
+    finally:
+        srv.shutdown()
